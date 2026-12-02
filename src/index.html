@@ -7,7 +7,7 @@
   <meta name="description" content="在红名村校场自由 PK，出村猎怪打宝。选择战士、法师或道士，一个人闯荡或邀请好友对战。">
   <title>传奇红名村</title>
   <link rel="icon" href="./art/fire.webp" type="image/webp">
-  <link rel="preload" href="./art/plaza.webp" as="image">
+  <link rel="preload" href="./art/ground-sand.webp" as="image">
   <link rel="stylesheet" href="./style.css">
   <script type="module" src="./app.js"></script>
 </head>
@@ -36,7 +36,7 @@
     <div class="layout">
       <section class="play" aria-label="战场和快捷操作">
         <div class="stage" id="stage">
-          <canvas id="battlefield" aria-label="战场。点击地面移动，点击角色交战，可使用方向键和 Tab 选择目标。" tabindex="0"></canvas>
+          <canvas id="battlefield" aria-label="战场。单击行走、右键跑步、点击敌人追击，可使用方向键和 Tab 选敌，Esc 停止。" tabindex="0"></canvas>
           <div class="stage-overlay">
             <section class="status-frame" aria-label="角色状态">
               <button class="portrait" data-open="roles" aria-label="切换职业"><img id="portrait" src="./art/warrior-head.webp" alt=""></button>
@@ -52,7 +52,7 @@
             </div>
             <div class="target-frame" id="target-frame" hidden><span id="target-kind"></span><strong id="target-name"></strong><div class="meter health" role="meter" aria-label="目标生命" aria-valuemin="0" id="target-hp"><i></i><span></span></div></div>
             <div class="stage-bottom">
-              <span class="stage-help" id="stage-help"><i aria-hidden="true"></i> 点击地面移动 · 点击目标攻击</span>
+              <span class="stage-help" id="stage-help"><i aria-hidden="true"></i> <span class="mouse-help">左键行走 · 右键跑步 · 点敌人追击</span><span class="touch-help">点地面行走 · 点敌人追击</span></span>
               <span class="stage-help prison-timer" id="prison-timer" hidden></span>
             </div>
             <div class="toast" id="toast" role="status" hidden></div>
@@ -72,15 +72,18 @@
           </div>
         </section>
         <footer class="controls">
-          <div><span><kbd>WASD</kbd> 移动</span><span><kbd>Tab</kbd> 选敌</span><span><kbd>空格</kbd> 普攻</span><span><kbd>E</kbd> 拾取</span></div>
+          <div><span><kbd>WASD</kbd> 移动</span><span><kbd>Tab</kbd> 选敌</span><span><kbd>空格</kbd> 普攻</span><span><kbd>E</kbd> 拾取</span><span><kbd>M</kbd> 行路图</span></div>
           <button id="sound" aria-pressed="false"><i aria-hidden="true"></i> 音效关</button>
         </footer>
       </section>
       <aside class="sidebar" aria-label="地图、悬赏和战报">
         <section class="panel map-panel">
-          <header class="panel-heading"><h2><span aria-hidden="true">◇</span> 行路图</h2><span id="map-current">红名村校场</span></header>
-          <div class="routes" id="routes"><canvas width="520" height="312" aria-hidden="true"></canvas></div>
-          <div class="map-legend"><span><i></i> 安全区</span><span><i></i> 刷怪区</span><span><i></i> 危险区</span></div>
+          <header class="panel-heading"><h2><span aria-hidden="true">◇</span> 地图</h2>
+            <div class="map-switch" role="group" aria-label="地图视图"><button data-map-view="local" aria-pressed="true">本区</button><button data-map-view="routes" aria-pressed="false">行路图</button></div>
+          </header>
+          <div class="local-map" id="local-map"><canvas id="survey" width="520" height="310" aria-hidden="true"></canvas><span id="map-current">红名村校场</span></div>
+          <div class="routes" id="routes" hidden><canvas width="520" height="312" aria-hidden="true"></canvas></div>
+          <div class="map-legend" id="map-legend"><span><i></i> 自己</span><span><i></i> 出口</span><span><i></i> 敌人</span></div>
         </section>
         <section class="panel bounty-panel">
           <header class="panel-heading"><h2><span aria-hidden="true">◇</span> 村口悬赏</h2><span id="bounty-count"></span></header>

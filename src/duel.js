@@ -1,7 +1,8 @@
 import { Peer } from 'peerjs';
 import { classes, clamp, distance, HEIGHT, WIDTH } from './world.js';
+import { attackTiming, turnFacing } from './motion.js';
 
-const prefix = 'redname-v1-';
+const prefix = 'redname-v2-';
 const textError = type => ({
   'peer-unavailable': '邀请不存在或房主已退出，请确认口令。',
   'browser-incompatible': '当前浏览器无法建立好友连接。',
@@ -20,6 +21,7 @@ export class Duel {
     this.connection = null;
     this.lastPresence = 0;
     this.remoteAttacks = [0, 0, 0];
+    this.remoteMotions = [0, 0, 0];
     this.pendingWin = null;
     this.closed = false;
     this.timeout = setTimeout(() => this.finish('连接超时，请确认好友在线后重试。'), 15000);
@@ -28,10 +30,10 @@ export class Duel {
       if (this.host) {
         clearTimeout(this.timeout);
         this.handlers.invite(this.code);
-      } else this.attach(this.peer.connect(prefix + this.code, { label: 'redname-pk-v1', reliable: true, serialization: 'json' }));
+      } else this.attach(this.peer.connect(prefix + this.code, { label: 'redname-pk-v2', reliable: true, serialization: 'json' }));
     });
     this.peer.on('connection', connection => {
-      if (!this.host || this.connection || connection.label !== 'redname-pk-v1') {
+      if (!this.host || this.connection || connection.label !== 'redname-pk-v2') {
         connection.on('open', () => connection.close());
         return;
       }
@@ -55,10 +57,11 @@ export class Duel {
       game.cooldowns.fill(0);
       game.friend = {
         x: this.host ? 567 : 450, y: this.host ? 451 : 488,
-        name: '好友', art: 'warrior', size: 100, hp: 220, maxHp: 220, face: 1,
+        name: '好友', art: 'warrior', size: 100, hp: 220, maxHp: 220, face: 1, facing: this.host ? 6 : 2, stride: 0,
         pk: true, remote: true, alive: true, moving: false, lastHit: -10,
       };
       game.friendStrike = (index, from) => this.strike(index, from);
+      game.friendMotion = index => this.send({ type: 'motion', index });
       game.friendFall = () => this.send({ type: 'fall' });
       game.log('好友已加入校场。', 'system');
       this.sendPresence();
@@ -75,14 +78,19 @@ export class Duel {
 
   sendPresence() {
     const { game } = this;
-    const { x, y, hp, kind, face, moving, dead } = game.player;
+    const { x, y, hp, kind, facing, moving, running, dead } = game.player;
     this.send({ type: 'presence', x: Math.round(x), y: Math.round(y), hp: Math.ceil(hp), kind,
-      face, moving, fighting: game.zone === 'plaza' && !dead, hpMax: game.maxHp });
+      facing, moving, running, fighting: game.zone === 'plaza' && !dead, fallen: game.zone === 'plaza' && dead, hpMax: game.maxHp });
   }
 
-  tick() {
+  tick(dt) {
     if (!this.connection?.open || this.closed || !this.game.friend) return;
     const now = this.game.time;
+    const friend = this.game.friend;
+    const easing = 1 - Math.exp(-dt * 19);
+    friend.renderX = (friend.renderX ?? friend.x) + (friend.x - (friend.renderX ?? friend.x)) * easing;
+    friend.renderY = (friend.renderY ?? friend.y) + (friend.y - (friend.renderY ?? friend.y)) * easing;
+    friend.renderStride = (friend.renderStride ?? friend.stride) + (friend.stride - (friend.renderStride ?? friend.stride)) * easing;
     if (now - this.lastPresence > .075) {
       this.lastPresence = now;
       this.sendPresence();
@@ -91,7 +99,7 @@ export class Duel {
 
   strike(index, from) {
     const game = this.game;
-    if (!this.pendingWin || this.pendingWin + 5 < game.time) game.addHeat(32);
+    if (this.pendingWin == null || this.pendingWin + 5 < game.time) game.addHeat(32);
     this.pendingWin = game.time;
     this.send({ type: 'strike', index, x: Math.round(from.x), y: Math.round(from.y) });
   }
@@ -103,16 +111,33 @@ export class Duel {
     if (data.type === 'presence') {
       if (!Object.hasOwn(classes, data.kind) ||
         ![data.x, data.y, data.hp, data.hpMax].every(Number.isFinite)) return;
-      enemy.x = clamp(data.x, 0, WIDTH);
-      enemy.y = clamp(data.y, 0, HEIGHT);
-      enemy.face = data.face === -1 ? -1 : 1;
+      const point = { x: clamp(data.x, 0, WIDTH), y: clamp(data.y, 0, HEIGHT) };
+      const step = distance(enemy, point);
+      if (data.moving === true && step < 100) enemy.stride += step;
+      if (step >= 100 || !enemy.alive) {
+        enemy.renderX = point.x;
+        enemy.renderY = point.y;
+      }
+      Object.assign(enemy, point);
+      if (Number.isInteger(data.facing) && data.facing >= 0 && data.facing < 8) enemy.facing = data.facing;
       enemy.moving = data.moving === true;
+      enemy.running = data.running === true && enemy.moving;
       enemy.maxHp = clamp(data.hpMax, 1, 2000);
-      enemy.hp = clamp(data.hp, 0, enemy.maxHp);
+      const hp = clamp(data.hp, 0, enemy.maxHp);
+      if (hp < enemy.hp && enemy.alive && hp > 0) enemy.lastHit = game.time;
+      enemy.hp = hp;
       enemy.art = data.kind;
       enemy.name = '好友 · ' + classes[data.kind].name;
       enemy.alive = data.fighting === true && enemy.hp > 0;
+      if (data.fallen === true && !enemy.alive) enemy.deathAt ??= game.time;
+      else if (enemy.alive) enemy.deathAt = null;
       if (!enemy.alive && game.target === enemy) { game.target = null; game.pursuit = null; }
+    } else if (data.type === 'motion') {
+      const skill = Number.isInteger(data.index) && classes[enemy.art].skills[data.index];
+      if (!skill || !enemy.alive || this.remoteMotions[data.index] > game.time) return;
+      this.remoteMotions[data.index] = game.time + skill.cooldown - .08;
+      turnFacing(enemy, game.player.x - enemy.x, game.player.y - enemy.y);
+      enemy.animation = { ...attackTiming(skill.kind), start: game.time, kind: skill.kind };
     } else if (data.type === 'strike') {
       const skill = Number.isInteger(data.index) && classes[enemy.art].skills[data.index];
       if (!skill?.damage || !enemy.alive || game.zone !== 'plaza' || game.player.dead ||
@@ -145,6 +170,7 @@ export class Duel {
     if (this.game.pursuit === this.game.friend) this.game.pursuit = null;
     this.game.friend = null;
     this.game.friendStrike = null;
+    this.game.friendMotion = null;
     this.game.friendFall = null;
   }
 }

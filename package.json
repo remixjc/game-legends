@@ -7,7 +7,7 @@
     "build": "node scripts/build.mjs",
     "check": "node --test",
     "preview": "python3 -m http.server 4186 --bind 127.0.0.1 --directory dist",
-    "art": "node scripts/prepare-art.mjs"
+    "art": "node scripts/prepare-art.mjs && node scripts/prepare-rigs.mjs && node scripts/prepare-scenery.mjs"
   },
   "dependencies": {
     "peerjs": "^1.5.5"

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Game } from '../src/game.js';
-import { distance } from '../src/world.js';
+import { distance, zones } from '../src/world.js';
+import { planWalk, lineOfTravel, standable } from '../src/navigation.js';
+import { attackTiming, motionPose, turnFacing } from '../src/motion.js';
 
 function advance(game, seconds, direction) {
   for (let time = 0; time < seconds; time += .025) game.tick(.025, direction);
@@ -12,9 +14,11 @@ test('an AI opponent can be defeated, looted, and counted toward a bounty', () =
   const opponent = game.nearest()[0];
   game.select(opponent);
   assert.equal(game.cast(1), true);
-  assert.equal(game.status, '黄名');
+  assert.equal(game.status, '白名');
   assert.equal(game.cast(2), true);
-  advance(game, 1.2);
+  advance(game, .19);
+  assert.equal(game.status, '黄名');
+  advance(game, 1.6);
   assert.equal(opponent.alive, false);
   assert.equal(game.status, '红名');
   assert.equal(game.player.counts.pk, 1);
@@ -40,6 +44,8 @@ test('a red-name death loses equipment and restores the prison state after reloa
   assert.equal(resumed.zone, 'prison');
   assert.equal(resumed.status, '红名');
   for (const guard of resumed.enemies) resumed.hitEnemy(guard, guard.hp);
+  assert.equal(resumed.zone, 'prison');
+  advance(resumed, .90);
   assert.equal(resumed.zone, 'village');
   assert.equal(resumed.player.heat, 0);
 });
@@ -86,5 +92,66 @@ test('held movement approaches walking speed and remains in a map’s bounds', (
   advance(game, .5, { x: 1, y: 0 });
   assert(Math.abs(distance(start, game.player) - game.role.speed * .5) < 1);
   advance(game, 20, { x: 1, y: 0 });
-  assert(game.player.x < 808);
+  assert(standable(zones.plaza, game.player));
+  assert(game.player.x > 808 && game.player.x < 1357);
+});
+
+
+test('the patrol route goes around solid cover and every segment stays walkable', () => {
+  const zone = zones.plaza;
+  const origin = { x: 640, y: 455 }, goal = { x: 817, y: 455 };
+  assert.equal(lineOfTravel(zone, origin, goal), false);
+  const path = planWalk(zone, origin, goal);
+  assert(path.length > 1);
+  let start = origin;
+  for (const step of path) {
+    assert(lineOfTravel(zone, start, step));
+    start = step;
+  }
+  assert.deepEqual(start, goal);
+});
+
+test('travel walks through physical exits and arrives inside each connected zone', () => {
+  const game = new Game();
+  assert(game.requestTravel('den'));
+  const visited = new Set([game.zone]);
+  for (let time = 0; time < 18 && game.zone !== 'den'; time += .025) {
+    game.tick(.025);
+    visited.add(game.zone);
+    assert(standable(zones[game.zone], game.player));
+  }
+  assert.deepEqual([...visited], ['plaza', 'field', 'tomb', 'den']);
+  assert.equal(game.player.dead, false);
+});
+
+test('attacks land on their contact frame and can miss after the target steps away', () => {
+  const game = new Game();
+  const opponent = game.nearest()[0];
+  game.select(opponent);
+  const health = opponent.hp;
+  assert(game.cast(1));
+  assert.equal(opponent.hp, health);
+  assert.equal(game.player.animation.impact, attackTiming('strike').impact);
+  opponent.x += 125;
+  advance(game, .18);
+  assert.equal(opponent.hp, health);
+});
+
+test('animation uses opposite stride phases, facing changes, recoil and a persistent final fall', () => {
+  const actor = { moving: true, y: 490, stride: 17, face: 1 };
+  const gait = motionPose(actor, 1);
+  assert(Math.abs(gait.lLeg) > .2 && gait.lLeg === -gait.rLeg);
+  const animal = motionPose(actor, 1, true);
+  assert(animal.rFore * animal.rHind < 0);
+  turnFacing(actor, -20, -20);
+  assert.equal(actor.facing, 7);
+  actor.animation = { start: 1, ...attackTiming('strike'), kind: 'strike' };
+  assert(motionPose(actor, 1.15).rArm > 1);
+  actor.lastHit = 1.2;
+  assert(motionPose(actor, 1.27).lArm > 0);
+  actor.deathAt = 1.5;
+  const final = motionPose(actor, 3);
+  assert(final.lean > 1);
+  assert.deepEqual(final, motionPose(actor, 7));
+  assert(motionPose(actor, 3, true).y > .3);
 });

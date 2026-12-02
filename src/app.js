@@ -1,5 +1,7 @@
 import { Game } from './game.js';
 import { Battlefield } from './render.js';
+import { FALL_TIME } from './motion.js';
+import { renderSurvey } from './scenery.js';
 import { artUrl, classes, contracts, gear, zones, clamp } from './world.js';
 
 const storageKey = 'redname-village-v1';
@@ -37,6 +39,9 @@ let lastEvent;
 let lastContract;
 let lastUi = -1;
 let lastSave = -3;
+let mapView = 'local';
+let heldPointer = null;
+let lastPointerType = '';
 
 function save() {
   const encoded = JSON.stringify(game.snapshot());
@@ -88,6 +93,7 @@ function buttonItem(icon, name, key, data, extra = '') {
 
 function refresh() {
   const p = game.player, role = game.role, target = game.target, zone = zones[game.zone];
+  if (mapView === 'local') renderSurvey(get('survey'), game);
   if (game.zone !== lastZone) {
     lastZone = game.zone;
     get('zone-name').textContent = zone.name;
@@ -136,7 +142,7 @@ function refresh() {
   get('prison-timer').hidden = game.zone !== 'prison';
   if (game.zone === 'prison') replaceText(get('prison-timer'),
     '服刑 ' + Math.max(0, Math.ceil(game.prisonUntil - game.time)) + ' 秒 · 狱卒 ' + game.prisonKills + '/2');
-  get('death').hidden = !p.dead;
+  get('death').hidden = !p.dead || game.time - p.deathAt < FALL_TIME + .18;
   if (p.dead) replaceText(get('death-detail'), game.deathPrison ? '你将被送往红名地牢。' : '你将在营地篝火旁复活。');
   get('toast').hidden = !game.notice || game.notice.until < game.time || p.dead;
   if (!get('toast').hidden) replaceText(get('toast'), game.notice.message);
@@ -180,9 +186,9 @@ function renderDialog() {
   get('dialog-title').textContent = titles[activeDialog];
   const p = game.player;
   if (activeDialog === 'guide') {
-    dialogBody.innerHTML = '<ol class="guide"><li><b>移动与索敌</b>　点击或轻触地面移动。点击敌人会自动接近并用普攻连续攻击。也可用 WASD 或方向键移动、聚焦战场后按 Tab 切换目标，Esc 可退出战场焦点。</li>' +
-      '<li><b>出招与拾取</b>　空格普攻，1、2 释放职业技能。点击地上光柱或按 E 拾取。刷怪所得装备可在行囊穿戴。</li>' +
-      '<li><b>补给</b>　3 喝金创药，4 喝魔法药，R 用回城卷。受击后需脱离战斗才能换区。</li>' +
+    dialogBody.innerHTML = '<ol class="guide"><li><b>走路与跑步</b>　单击地面行走，按住左键可持续寻路，右键跑步。WASD 和方向键也可移动，按住 Shift 加速。触屏轻触地面即可行走。</li>' +
+      '<li><b>追击与站桩</b>　点击敌人会追击并普攻。Shift + 左键可原地攻击，1、2 或 F1、F2 释放技能，空格普攻。聚焦战场后按 Tab 换目标，Esc 停止并退出战场焦点。</li>' +
+      '<li><b>过图与补给</b>　点路牌或在行路图选目标，角色会走到出口；点药铺走近交易。E 拾取，3、4 喝药，R 脱战后回营地。手机可轻触光柱和快捷栏。</li>' +
       '<li><b>红名</b>　主动攻击校场对手会变黄名，罪恶达到 60 成为红名。红名阵亡会掉落装备或金币，完成服刑后罪恶清零。</li>' +
       '<li><b>好友 PK</b>　邀请好友进入同一校场。单人模式的校场对手由电脑控制。</li></ol>';
   } else if (activeDialog === 'roles') {
@@ -207,12 +213,14 @@ function openDialog(name) {
   if (name === 'shop' && game.zone !== 'village') return;
   if (game.player.dead) return;
   pressed.clear();
+  heldPointer = null;
   activeDialog = name;
   renderDialog();
   if (!dialog.open) dialog.showModal();
 }
 
 dialog.addEventListener('close', () => { activeDialog = null; pressed.clear(); });
+game.openShop = () => openDialog('shop');
 get('dialog-close').addEventListener('click', () => dialog.close());
 get('respawn').addEventListener('click', () => {
   game.respawn();
@@ -224,8 +232,14 @@ document.addEventListener('click', event => {
   const button = event.target.closest('button');
   if (!button) return;
   const data = button.dataset;
-  if (data.open) openDialog(data.open);
-  if (data.zone) { game.enter(data.zone); refresh(); }
+  if (data.open === 'shop') {
+    if (game.zoneData.shop) {
+      const [x, y] = game.zoneData.shop;
+      game.interact('shop', { x, y });
+    }
+  } else if (data.open) openDialog(data.open);
+  if (data.mapView) showMap(data.mapView);
+  if (data.zone) { game.requestTravel(data.zone); refresh(); }
   if (data.skill != null) game.cast(Number(data.skill));
   if (data.item) game.use(data.item);
   if (data.claim) { game.claim(data.claim); refresh(); }
@@ -244,20 +258,62 @@ document.addEventListener('click', event => {
   if (data.online === 'copy') copyInvite();
 });
 
-function useBattlefield(event) {
-  if (game.player.dead) return;
+function showMap(view) {
+  mapView = view;
+  get('local-map').hidden = view !== 'local';
+  routes.hidden = view !== 'routes';
+  get('map-legend').innerHTML = view === 'local'
+    ? '<span><i></i> 自己</span><span><i></i> 出口</span><span><i></i> 敌人</span>'
+    : '<span><i></i> 安全区</span><span><i></i> 刷怪区</span><span><i></i> 危险区</span>';
+  for (const button of document.querySelectorAll('[data-map-view]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.mapView === view));
+  }
+  if (view === 'local') renderSurvey(get('survey'), game);
+}
+
+function useBattlefield(event, run = false) {
+  if (game.player.dead || dialog.open) return false;
   canvas.focus({ preventScroll: true });
   const point = battlefield.point(event), object = battlefield.targetAt(point);
-  if (object?.shop) openDialog('shop');
-  else if (object?.exit) { game.enter(object.exit); refresh(); }
+  if (event.shiftKey && !run) {
+    if (object?.enemy) game.select(object.enemy, false);
+    else game.target = null;
+    game.cast(0, { stay: true, point });
+  } else if (object?.shop) {
+    const [x, y] = object.shop;
+    game.interact('shop', { x, y });
+  } else if (object?.exit) game.approachExit(object.exit[0]);
   else if (object?.drop) game.collect(object.drop);
-  else if (object?.enemy) game.select(object.enemy);
-  else game.walk(point.x, point.y);
+  else if (object?.enemy && !run) game.select(object.enemy);
+  else { game.walk(point.x, point.y, { run }); return true; }
+  return false;
 }
-canvas.addEventListener('click', useBattlefield);
-canvas.addEventListener('pointermove', event => {
-  canvas.classList.toggle('is-interactive', !!battlefield.targetAt(battlefield.point(event)));
+
+canvas.addEventListener('click', event => {
+  if (lastPointerType === 'touch' || lastPointerType === 'pen') useBattlefield(event);
 });
+canvas.addEventListener('pointerdown', event => {
+  lastPointerType = event.pointerType;
+  if (event.pointerType !== 'mouse' || ![0, 2].includes(event.button)) return;
+  event.preventDefault();
+  const run = event.button === 2;
+  heldPointer = useBattlefield(event, run) ? {
+    clientX: event.clientX, clientY: event.clientY, run, next: performance.now() + 220,
+  } : null;
+});
+canvas.addEventListener('contextmenu', event => event.preventDefault());
+canvas.addEventListener('pointermove', event => {
+  const object = battlefield.targetAt(battlefield.point(event));
+  canvas.classList.toggle('is-interactive', !!object);
+  canvas.classList.toggle('is-target', !!object?.enemy);
+  if (heldPointer) {
+    heldPointer.clientX = event.clientX;
+    heldPointer.clientY = event.clientY;
+  }
+});
+canvas.addEventListener('pointerleave', () => { heldPointer = null; });
+window.addEventListener('pointerup', () => { heldPointer = null; });
+window.addEventListener('pointercancel', () => { heldPointer = null; });
 
 const moveKeys = {
   KeyA: [-1, 0], KeyD: [1, 0], KeyW: [0, -1], KeyS: [0, 1],
@@ -269,26 +325,27 @@ window.addEventListener('keydown', event => {
   if (event.target instanceof HTMLButtonElement && (code === 'Space' || code === 'Enter')) return;
   if (code === 'Tab' && (document.activeElement !== canvas || event.shiftKey)) return;
   if (event.target === document.body || event.target === canvas || !['Tab', 'Space'].includes(code)) {
-    if (Object.hasOwn(moveKeys, code) || ['Space', 'Tab'].includes(code)) event.preventDefault();
+    if (Object.hasOwn(moveKeys, code) || ['Space', 'Tab', 'F1', 'F2'].includes(code)) event.preventDefault();
     pressed.add(code);
     if (event.repeat) return;
     if (code === 'Tab') game.cycleTarget();
     if (code === 'Escape' && !game.player.dead) {
-      game.target = null; game.pursuit = null;
+      game.target = null; game.stopMoving();
       canvas.blur();
     }
-    if (code === 'Space') game.cast(0);
-    if (code === 'Digit1') game.cast(1);
-    if (code === 'Digit2') game.cast(2);
+    if (code === 'Space') game.cast(0, { stay: event.shiftKey });
+    if (code === 'Digit1' || code === 'F1') game.cast(1, { stay: event.shiftKey });
+    if (code === 'Digit2' || code === 'F2') game.cast(2, { stay: event.shiftKey });
     if (code === 'Digit3') game.use('potion');
     if (code === 'Digit4') game.use('mana');
     if (code === 'KeyR') game.use('scroll');
     if (code === 'KeyE') game.pickNearby();
     if (code === 'KeyB') openDialog('bag');
+    if (code === 'KeyM') showMap(mapView === 'local' ? 'routes' : 'local');
   }
 });
 window.addEventListener('keyup', event => pressed.delete(event.code));
-window.addEventListener('blur', () => pressed.clear());
+window.addEventListener('blur', () => { pressed.clear(); heldPointer = null; });
 
 get('sound').addEventListener('click', async () => {
   soundOn = !soundOn;
@@ -407,8 +464,15 @@ function frame(timestamp) {
     const vector = moveKeys[code];
     if (vector) { x += vector[0]; y += vector[1]; }
   }
-  game.tick(dt, x || y ? { x, y } : null, pressed.has('Space'));
-  session?.tick?.();
+  if (heldPointer && timestamp > heldPointer.next) {
+    const point = battlefield.point(heldPointer);
+    game.walk(point.x, point.y, { run: heldPointer.run });
+    heldPointer.next = timestamp + 140;
+  }
+  const shift = pressed.has('ShiftLeft') || pressed.has('ShiftRight');
+  const attack = pressed.has('Space');
+  game.tick(dt, x || y ? { x, y, run: shift } : null, attack, shift && attack);
+  session?.tick?.(dt);
   battlefield.render(timestamp / 1000);
   if (game.time - lastUi > .09) { refresh(); lastUi = game.time; }
   if (game.time - lastSave > 1.8) { save(); lastSave = game.time; }

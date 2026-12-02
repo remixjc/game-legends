@@ -1,5 +1,5 @@
-export const WIDTH = 1000;
-export const HEIGHT = 612;
+import { maps } from './maps.js';
+export { WIDTH, HEIGHT } from './maps.js';
 export const artUrl = name => './art/' + name + '.webp';
 
 export const classes = {
@@ -35,32 +35,32 @@ export const classes = {
 export const zones = {
   village: {
     name: '村中营地', mark: '村', label: '安全区', tone: 'safe', subtitle: '在篝火边休整，向药铺购买补给。',
-    spawn: [480, 510], bounds: [[245, 375], [728, 353], [815, 565], [140, 581]],
-    exits: [['plaza', 687, 431, '前往校场']], shop: [497, 385], map: [35, 83],
+    ...maps.village, spawn: [480, 510],
+    exits: [['plaza', 936, 500, '前往校场']], shop: [535, 422], map: [35, 83],
   },
   plaza: {
     name: '红名村校场', mark: '校', label: '自由 PK 区', tone: 'danger', subtitle: '校场可自由 PK。击败对手会增加罪恶，红名阵亡将掉落装备。',
-    spawn: [475, 494], bounds: [[318, 284], [676, 282], [807, 539], [685, 581], [246, 581], [165, 511]],
-    exits: [['village', 223, 501, '回营地'], ['field', 682, 449, '去荒野']], map: [56, 64],
+    ...maps.plaza, spawn: [475, 494],
+    exits: [['village', 204, 569, '回营地'], ['field', 1098, 312, '去荒野']], map: [56, 64],
   },
   field: {
     name: '村外荒野', mark: '野', label: '刷怪区', tone: 'hunt', subtitle: '猎杀野猪与游荡怪物，拾取金币和装备。',
-    spawn: [470, 531], bounds: [[286, 243], [720, 228], [894, 503], [804, 570], [196, 575], [120, 468]],
-    exits: [['plaza', 266, 510, '返校场'], ['tomb', 718, 377, '入古墓']], map: [72, 43],
+    ...maps.field, spawn: [470, 531],
+    exits: [['plaza', 229, 583, '返校场'], ['tomb', 1218, 339, '入古墓']], map: [72, 43],
   },
   tomb: {
     name: '骷髅古墓', mark: '墓', label: '刷怪区', tone: 'hunt', subtitle: '古墓的骷髅近战凶猛，掉落更好的装备。',
-    spawn: [436, 511], bounds: [[492, 235], [619, 282], [756, 400], [630, 536], [423, 561], [285, 469], [433, 328]],
-    exits: [['field', 344, 474, '回荒野'], ['den', 629, 352, '入禁地']], map: [50, 25],
+    ...maps.tomb, spawn: [436, 511],
+    exits: [['field', 329, 476, '回荒野'], ['den', 1140, 377, '入禁地']], map: [50, 25],
   },
   den: {
     name: '红魔禁地', mark: '魔', label: '首领区', tone: 'danger', subtitle: '躲开地上的红圈，击败红魔猪卫夺取首领战利品。',
-    spawn: [500, 536], bounds: [[353, 270], [647, 267], [764, 498], [648, 570], [312, 560], [222, 471]],
-    exits: [['tomb', 317, 500, '回古墓']], map: [22, 28],
+    ...maps.den, spawn: [500, 536],
+    exits: [['tomb', 308, 518, '回古墓']], map: [22, 28],
   },
   prison: {
     name: '红名地牢', mark: '囚', label: '惩罚区', tone: 'danger', subtitle: '击倒两名狱卒或服刑期满，回营地洗去所有罪恶。',
-    spawn: [520, 520], bounds: [[466, 250], [635, 267], [698, 538], [586, 575], [319, 565], [358, 439]],
+    ...maps.prison, spawn: [520, 520],
     exits: [],
   },
 };
@@ -78,8 +78,8 @@ const enemies = {
 
 const populations = {
   plaza: [['duelA', 527, 422], ['duelB', 406, 365]],
-  field: [['straw', 508, 423], ['boar', 600, 408], ['cat', 388, 462], ['straw', 346, 368], ['boar', 660, 497], ['cat', 697, 302], ['boar', 449, 311]],
-  tomb: [['skeleton', 478, 422], ['skeleton', 585, 398], ['skeleton', 542, 312], ['skeleton', 662, 441]],
+  field: [['straw', 508, 423], ['boar', 600, 408], ['cat', 388, 462], ['straw', 346, 368], ['boar', 660, 497], ['cat', 697, 302], ['boar', 488, 319], ['cat', 975, 446], ['straw', 1134, 436], ['boar', 1140, 602], ['cat', 849, 655]],
+  tomb: [['skeleton', 478, 422], ['skeleton', 585, 398], ['skeleton', 542, 312], ['skeleton', 662, 441], ['skeleton', 964, 425], ['skeleton', 1085, 570]],
   den: [['boss', 528, 389], ['skeleton', 419, 373], ['skeleton', 633, 426]],
   prison: [['guard', 484, 417], ['guard', 592, 420]],
 };
@@ -99,7 +99,7 @@ export const gear = [
 export function spawnEnemies(zone, time) {
   return (populations[zone] ?? []).map(([type, x, y], index) => ({
     ...enemies[type], id: zone + index, x, y, homeX: x, homeY: y, maxHp: enemies[type].hp,
-    lastAttack: time, lastSpecial: time, lastHit: -5, hostile: false, alive: true, face: -1, moving: false,
+    lastAttack: time, lastSpecial: time, lastHit: -5, hostile: false, alive: true, face: -1, facing: 5, moving: false, stride: 0,
     spawnAt: 0, poisonUntil: 0, nextPoison: 0, windup: null,
   }));
 }
