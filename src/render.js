@@ -1,6 +1,7 @@
 import { WIDTH, HEIGHT, zones, gear, artUrl, clamp, distance } from './world.js';
-import { CORPSE_TIME, drawRig } from './motion.js';
+import { CORPSE_TIME, HURT_TIME, drawRig } from './motion.js';
 import { Scenery } from './scenery.js';
+import { lootLabel } from './loot.js';
 
 const sprites = ['warrior', 'mage', 'taoist', 'straw', 'cat', 'boar', 'skeleton', 'boss'];
 const font = '"PingFang SC", "Microsoft YaHei", sans-serif';
@@ -18,8 +19,7 @@ export class Battlefield {
     this.load('ground-sand');
     this.load('ground-slate');
     for (const name of sprites) this.load('rig-' + name);
-    this.load('gold');
-    this.load('shard');
+    for (const name of ['gold', 'potion', 'mana', 'scroll', ...gear.map(item => item.icon)]) this.load(name);
     this.resize();
     new ResizeObserver(() => this.resize()).observe(canvas);
   }
@@ -80,12 +80,13 @@ export class Battlefield {
     ];
     for (const [, entry] of layers.sort((a, b) => a[0] - b[0])) {
       if (Array.isArray(entry)) this.scenery.object(ctx, entry);
-      else if (Object.hasOwn(entry, 'gold') && Object.hasOwn(entry, 'until')) this.drop(entry);
+      else if (Object.hasOwn(entry, 'born')) this.drop(entry);
       else this.actor(entry);
     }
     for (const [, x, y, label] of zone.exits) this.sign(x, y, label, '›');
     if (zone.shop) this.sign(...zone.shop, '药铺', '+');
     for (const effect of game.effects) this.effect(effect);
+    this.worldEffects(ctx, p);
     ctx.restore();
 
     const vignette = ctx.createRadialGradient(this.width * .51, this.height * .49, this.height * .37,
@@ -166,18 +167,99 @@ export class Battlefield {
     ctx.restore();
   }
 
+  worldEffects(ctx, player) {
+    const recoil = player.recoil;
+    const age = this.game.time - (recoil?.at ?? -2);
+    if (age < 0 || age > .31 || recoil.guarded) return;
+    const w = this.viewWidth, h = this.viewHeight;
+    const cx = this.cameraX + w / 2, cy = this.cameraY + h / 2;
+    const alpha = (recoil.heavy ? .54 : .37) * (1 - age / .31);
+    const shade = ctx.createRadialGradient(cx, cy, Math.min(h, w) * .32, cx, cy, Math.max(h, w) * .57);
+    ctx.save();
+    shade.addColorStop(0, '#ad2d1900');
+    shade.addColorStop(1, '#ad2d19');
+    ctx.fillStyle = shade;
+    ctx.globalAlpha = this.reduce.matches ? alpha * .54 : alpha;
+    ctx.fillRect(this.cameraX, this.cameraY, w, h);
+    ctx.restore();
+  }
+
   drop(drop) {
-    const ctx = this.ctx, item = gear[drop.item], color = item?.color ?? '#efc36b';
-    const name = item?.name ?? drop.gold + ' 金币';
-    const glow = ctx.createLinearGradient(drop.x, drop.y - 56, drop.x, drop.y);
-    glow.addColorStop(0, color + '00');
-    glow.addColorStop(1, color + 'b0');
-    ctx.fillStyle = glow;
-    ctx.beginPath(); ctx.moveTo(drop.x - 4, drop.y);
-    ctx.lineTo(drop.x + 4, drop.y); ctx.lineTo(drop.x + 2, drop.y - 56); ctx.lineTo(drop.x - 2, drop.y - 56); ctx.fill();
-    const image = this.images.get(item ? 'shard' : 'gold');
-    if (image?.complete && image.naturalWidth) ctx.drawImage(image, drop.x - 10, drop.y - 11, 20, 18);
-    this.text(name, drop.x, drop.y + 24, color, 12);
+    const ctx = this.ctx, gearItem = gear[drop.item];
+    const color = gearItem?.color ?? (drop.supply ? '#e2b898' : '#f0cb81');
+    const label = lootLabel(drop);
+    const age = this.game.time - drop.born;
+    const hop = this.reduce.matches ? 0 : Math.sin(Math.PI * clamp(age / .34, 0, 1)) * 20;
+    ctx.save();
+    ctx.translate(drop.x, drop.y);
+    if (gearItem) {
+      const beam = ctx.createLinearGradient(0, -55, 0, 0);
+      beam.addColorStop(0, color + '00');
+      beam.addColorStop(1, color + 'b8');
+      ctx.fillStyle = beam;
+      const height = drop.item === 2 ? 68 : 50;
+      ctx.beginPath(); ctx.moveTo(-6, 0); ctx.lineTo(6, 0);
+      ctx.lineTo(3, -height); ctx.lineTo(-3, -height); ctx.closePath(); ctx.fill();
+    }
+    ctx.fillStyle = '#160e0790';
+    ctx.beginPath(); ctx.ellipse(2, 2, 13, 5, 0, 0, Math.PI * 2); ctx.fill();
+    const image = this.images.get(gearItem?.icon ?? drop.supply ?? 'gold');
+    const size = gearItem ? 22 : 16;
+    if (image?.complete && image.naturalWidth) {
+      ctx.translate(0, -hop);
+      ctx.rotate(gearItem ? -.22 : .12);
+      ctx.drawImage(image, -size / 2, -size + 4, size, size);
+      if (gearItem) { ctx.strokeStyle = color; ctx.lineWidth = 1.25; ctx.strokeRect(-size / 2, -size + 4, size, size); }
+    }
+    ctx.restore();
+    const near = distance(this.game.player, drop) < 180;
+    if (gearItem || near) this.text(label, drop.x, drop.y + (gearItem ? -26 : 14), color, gearItem ? 13 : 11);
+  }
+
+  slashTrail(actor, height) {
+    const action = actor.animation;
+    if (!action || !['strike', 'cleave', 'dash'].includes(action.kind)) return;
+    const age = this.game.time - action.start - action.impact;
+    if (age < -.058 || age > .175 || actor.deathAt != null || (!action.landed && actor.lastHit > action.start)) return;
+    const ctx = this.ctx, heavy = action.kind === 'cleave';
+    const phase = clamp((age + .058) / .23, 0, 1);
+    const previous = clamp(phase - .52, 0, 1);
+    const heading = (actor.facing ?? 2) * Math.PI / 4 - Math.PI / 2;
+    const reverse = action.variation === 0 && action.kind === 'strike';
+    const center = heading + (reverse ? .88 : -.98);
+    const radians = (reverse ? -1 : 1) * (heavy ? 2.38 : 2.08);
+    const taper = heavy ? 1.1 : 1;
+    const length = height * (heavy ? .89 : .69);
+    const samples = Math.ceil((phase - previous) * 26);
+    const point = (fraction, radius) => {
+      const angle = center + radians * fraction;
+      return [Math.cos(angle) * radius, Math.sin(angle) * radius * .53];
+    };
+    ctx.save();
+    ctx.translate(0, -height * .53);
+    ctx.globalAlpha = (1 - phase) * (heavy ? .94 : action.landed ? .83 : .65);
+    ctx.beginPath();
+    for (let i = 0; i <= samples; i++) {
+      const distance = samples ? i / samples : 0;
+      ctx[i ? 'lineTo' : 'moveTo'](...point(previous + (phase - previous) * distance, length));
+    }
+    for (let i = samples; i >= 0; i--) {
+      const distance = samples ? i / samples : 0;
+      ctx.lineTo(...point(previous + (phase - previous) * distance, length - (3 + distance * 13) * taper));
+    }
+    ctx.closePath();
+    ctx.fillStyle = heavy ? '#ef8d3d' : '#f1bc75';
+    ctx.shadowColor = heavy ? '#ff7934' : '#e7a468';
+    ctx.shadowBlur = heavy ? 9 : 4;
+    ctx.fill();
+    ctx.beginPath();
+    for (let i = 0; i <= samples; i++) {
+      ctx[i ? 'lineTo' : 'moveTo'](...point(previous + (phase - previous) * (i / Math.max(1, samples)), length));
+    }
+    ctx.strokeStyle = '#fff4cb';
+    ctx.lineWidth = heavy ? 2.6 : 1.7;
+    ctx.stroke();
+    ctx.restore();
   }
 
   bodySize(actor) { return actor === this.game.player ? 101 : actor.size; }
@@ -191,7 +273,8 @@ export class Battlefield {
     const age = game.time - (actor.deathAt ?? game.time);
     const x = actor.renderX ?? actor.x, y = actor.renderY ?? actor.y;
     const color = player ? (game.status === '红名' ? '#ff6c58' : game.status === '黄名' ? '#f7c561' : '#ffdf9c')
-      : actor.pk ? '#ff9480' : actor.boss ? '#ffad69' : '#eee0b7';
+      : actor.pk ? actor.heat >= 60 ? '#ff7865' : actor.heat >= 25 ? '#f4c368' : '#f0e5cc'
+        : actor.boss ? '#ffad69' : actor.elite ? '#e4b083' : '#eee0b7';
 
     ctx.save();
     ctx.translate(x, y);
@@ -211,9 +294,22 @@ export class Battlefield {
       ctx.shadowBlur = 0;
     }
     ctx.save();
-    if (!this.reduce.matches && game.time - actor.lastHit < .075) ctx.filter = 'brightness(1.38) saturate(1.23)';
-    drawRig(ctx, image, art, actor.remote ? { ...actor, stride: actor.renderStride ?? actor.stride } : actor, game.time, height);
+    const hurt = game.time - actor.lastHit;
+    if (!knockedDown && actor.recoil && hurt >= 0 && hurt < HURT_TIME) {
+      const progress = hurt / HURT_TIME;
+      const { dx, dy, heavy, guarded } = actor.recoil;
+      const bump = Math.sin(Math.PI * progress ** .57) * (heavy ? 14 : 8) * (this.reduce.matches ? 0 : 1);
+      ctx.translate(dx * bump, dy * bump * .54);
+      if (progress < .43) {
+        ctx.shadowColor = guarded ? '#a6ccff' : '#ffe4bb';
+        ctx.shadowBlur = this.reduce.matches ? 4 : 6;
+        if (!this.reduce.matches) ctx.filter = 'brightness(' + (1 + .46 * (1 - progress / .43)) + ')';
+      }
+    }
+    const pictured = actor.remote ? { ...actor, stride: actor.renderStride ?? actor.stride } : actor;
+    drawRig(ctx, image, art, pictured, game.time, height);
     ctx.restore();
+    if (!knockedDown) this.slashTrail(actor, height);
     if (player && actor.shieldUntil > game.time) {
       ctx.strokeStyle = '#91c1ffc0'; ctx.beginPath();
       ctx.ellipse(0, -47, 33, 53, 0, 0, Math.PI * 2); ctx.stroke();
@@ -232,6 +328,9 @@ export class Battlefield {
       const bar = actor.boss ? 76 : 46;
       ctx.fillStyle = '#140e0beb';
       ctx.fillRect(x - bar / 2 - 1, nameY + 5, bar + 2, 6);
+      const tail = (actor.hpEcho ?? actor.hp) / actor.maxHp;
+      ctx.fillStyle = '#ffcc8a';
+      ctx.fillRect(x - bar / 2, nameY + 6, bar * tail, 4);
       ctx.fillStyle = actor.pk ? '#dc564a' : actor.boss ? '#df864e' : '#bda365';
       ctx.fillRect(x - bar / 2, nameY + 6, bar * actor.hp / actor.maxHp, 4);
     }
@@ -260,7 +359,7 @@ export class Battlefield {
   }
 
   effect(effect) {
-    const { kind, x, y, color, size, life, until, from } = effect;
+    const { kind, x, y, color, size, life, until, from, heavy } = effect;
     const ctx = this.ctx;
     const progress = clamp(1 - (until - this.game.time) / life, 0, 1);
     ctx.save();
@@ -270,7 +369,22 @@ export class Battlefield {
     ctx.shadowBlur = kind === 'text' ? 0 : 14;
     ctx.lineWidth = 4 - progress * 2;
     if (kind === 'text') {
-      this.text(effect.text, x, y - size - progress * 46, color, 20);
+      const lift = this.reduce.matches ? 13 : (1 - (1 - progress) ** 2) * 28;
+      const offset = heavy ? 5 : 0;
+      this.text(effect.text, x + offset, y - size - 7 - lift, color, heavy ? 24 : 17);
+    } else if (kind === 'impact') {
+      this.impact(x, y - size, from, color, progress, heavy);
+    } else if (kind === 'step') {
+      if (!this.reduce.matches) {
+        ctx.globalAlpha *= .29;
+        ctx.fillStyle = color;
+        for (let i = 0; i < 3; i++) {
+          ctx.beginPath();
+          ctx.ellipse(x + (i - 1) * (5 + progress * 7), y - progress * (i + 1) * 2,
+            2 + progress * size * .34, 1 + progress * 3, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
     } else if (kind === 'bolt' && from) {
       ctx.beginPath(); ctx.moveTo(from.x, from.y - 50);
       ctx.lineTo(from.x + (x - from.x) * .35 + 14, y - 72);
@@ -291,6 +405,34 @@ export class Battlefield {
     ctx.restore();
   }
 
+  impact(x, y, direction, color, progress, heavy) {
+    const ctx = this.ctx;
+    const angle = Math.atan2(direction.y * .60 - .17, direction.x);
+    const range = heavy ? 42 : 26;
+    const fixed = this.reduce.matches ? .23 : progress;
+    ctx.translate(x, y);
+    ctx.shadowColor = color;
+    ctx.shadowBlur = heavy ? 9 : 5;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = heavy ? 2.6 : 1.7;
+    for (let i = 0; i < (heavy ? 9 : 6); i++) {
+      const ray = angle + (i - 2.5) * .48;
+      const travel = fixed * range * (.67 + (i % 3) * .12);
+      const spread = (1 - progress) * (heavy ? 10 : 7);
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(ray) * travel, Math.sin(ray) * travel);
+      ctx.lineTo(Math.cos(ray) * (travel + spread), Math.sin(ray) * (travel + spread));
+      ctx.stroke();
+    }
+    if (progress < .48) {
+      ctx.strokeStyle = '#fff0c7';
+      ctx.lineWidth = 1.15;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 2 + fixed * 19, 2 + fixed * 11, angle * .38, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
   point(event) {
     const rect = this.canvas.getBoundingClientRect();
     return { x: (event.clientX - rect.left) / this.scale + (this.cameraX ?? 0),
@@ -303,7 +445,8 @@ export class Battlefield {
     if (shop && Math.abs(point.x - shop[0]) < 43 && point.y > shop[1] - 45 && point.y < shop[1] + 16) return { shop };
     const exit = zones[g.zone].exits.find(([, x, y]) => Math.abs(point.x - x) < 45 && point.y > y - 45 && point.y < y + 16);
     if (exit) return { exit };
-    const drop = g.drops.find(item => Math.abs(point.x - item.x) < 42 && Math.abs(point.y - item.y) < 32);
+    const drop = g.drops.map(item => [item, distance(point, { x: item.x, y: item.y - 5 })])
+      .filter(([, delta]) => delta < 21).sort((a, b) => a[1] - b[1])[0]?.[0];
     if (drop) return { drop };
     const enemy = this.actors(false).filter(actor => actor !== g.player && Math.abs(point.x - actor.x) < (actor.boss ? 72 : 35) &&
       actor.y - point.y >= -12 && actor.y - point.y < this.bodySize(actor) + 14)

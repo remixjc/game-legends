@@ -14,11 +14,33 @@ export function turnFacing(actor, x, y) {
 }
 
 export function attackTiming(kind) {
-  if (kind === 'dash') return { impact: .12, length: .39 };
-  if (kind === 'strike') return { impact: .14, length: .40 };
-  if (kind === 'slam') return { impact: .85, length: 1.14 };
-  if (kind === 'heal' || kind === 'shield') return { impact: .23, length: .54 };
-  return { impact: .19, length: .49 };
+  switch (kind) {
+    case 'strike': return { impact: .175, length: .49, recovery: .32, freeze: .045 };
+    case 'cleave': return { impact: .255, length: .68, recovery: .47, freeze: .065 };
+    case 'dash': return { impact: .16, length: .45, recovery: .32, freeze: .045 };
+    case 'slam': return { impact: .85, length: 1.17, recovery: 1.05, freeze: 0 };
+    case 'heal':
+    case 'shield': return { impact: .23, length: .53, recovery: .35, freeze: 0 };
+    default: return { impact: .205, length: .49, recovery: .34, freeze: 0 };
+  }
+}
+
+export function startMotion(actor, kind, time) {
+  const variation = kind === 'strike' ? ((actor.swingSide ?? 0) + 1) % 2 : 0;
+  actor.swingSide = variation;
+  actor.animation = { ...attackTiming(kind), kind, start: time, variation };
+  actor.moving = false;
+  actor.pace = 0;
+  return actor.animation;
+}
+
+const ease = f => f * f * (3 - 2 * f);
+const mix = (a, b, f) => a + (b - a) * f;
+function blendPose(start, end, fraction) {
+  const pose = { ...start };
+  for (const key in pose) if (!(key in end)) pose[key] *= 1 - fraction;
+  for (const key in end) pose[key] = mix(start[key] ?? 0, end[key], fraction);
+  return pose;
 }
 
 function poseKeys(frames, progress) {
@@ -26,9 +48,7 @@ function poseKeys(frames, progress) {
   if (next < 0) return frames.at(-1)[1];
   if (next === 0) return frames[0][1];
   const [from, start] = frames[next - 1], [to, end] = frames[next];
-  const share = clamp((progress - from) / (to - from), 0, 1);
-  const keys = new Set([...Object.keys(start), ...Object.keys(end)]);
-  return Object.fromEntries([...keys].map(key => [key, (start[key] || 0) * (1 - share) + (end[key] || 0) * share]));
+  return blendPose(start, end, ease(clamp((progress - from) / (to - from), 0, 1)));
 }
 
 const fall = [
@@ -42,14 +62,37 @@ const beastFall = [
   [1, { x: .15, y: .064, flatten: .39, lean: .22, lFore: -1.25, rFore: -.95, lHind: .94, rHind: .86, head: -.25, tail: -.54 }],
 ];
 const hit = [
-  [0, {}], [.28, { x: .13, y: .052, lean: .26, head: .29, rArm: -.48, lArm: .52,
-    lLeg: -.20, rLeg: .25, drape: -.30, rFore: .43, lHind: -.31, tail: .31 }],
+  [0, { lean: .07 }], [.19, { y: .064, lean: .35, head: .39, rArm: -.52, lArm: .57,
+    lLeg: -.17, rLeg: .26, lLegBend: -.43, rLegBend: -.22, drape: -.34, rFore: .63,
+    lFore: -.45, lHind: -.36, tail: .41 }],
+  [.59, { y: .032, lean: .18, head: .14, rArm: -.25, rLeg: .12, drape: -.13 }], [1, {}],
+];
+const swing = [
+  [0, {}],
+  [.34, { x: .048, lean: .125, y: .023, rArm: -.73, rArmBend: -.37, lArm: .26,
+    rLeg: -.12, lLeg: .12, lLegBend: -.15, weapon: -.3, drape: .12, head: -.08 }],
+  [.50, { x: -.105, y: .041, lean: -.23, rArm: 1.60, rArmBend: .18, lArm: -.72,
+    rLeg: .20, lLeg: -.25, lLegBend: -.22, weapon: .54, drape: -.09, head: .08 }],
+  [.68, { x: -.087, y: .045, lean: -.15, rArm: 1.83, lArm: -.48, rLeg: .21, lLeg: -.18, weapon: .61, drape: -.23 }],
   [1, {}],
 ];
-const slash = [
-  [0, {}], [.21, { x: .05, lean: .16, y: .035, rArm: -.85, rArmBend: -.40, lArm: .35, rLeg: -.28, lLeg: .16, weapon: -.17, drape: .2 }],
-  [.46, { x: -.14, y: .055, lean: -.21, rArm: 1.46, rArmBend: .24, lArm: -.88, rLeg: .29, lLeg: -.41, weapon: .55, drape: -.20 }],
-  [.73, { x: -.08, lean: -.11, rArm: 1.21, lArm: -.57, rLeg: .19, lLeg: -.16, weapon: .19, drape: -.10 }],
+const backhand = [
+  [0, {}],
+  [.35, { x: .026, lean: .06, y: .035, rArm: 1.40, rArmBend: -.60, lArm: -.36,
+    rLeg: -.15, lLeg: .19, weapon: .58, drape: -.13, head: -.06 }],
+  [.50, { x: -.106, y: .035, lean: -.18, rArm: .62, rArmBend: .21, lArm: .53,
+    rLeg: .23, lLeg: -.24, weapon: -.61, drape: .07, head: .09 }],
+  [.71, { x: -.061, lean: -.11, rArm: .35, rArmBend: .16, lArm: .31, rLeg: .18, lLeg: -.15, weapon: -.82, drape: .22 }],
+  [1, {}],
+];
+const heavySlash = [
+  [0, {}],
+  [.38, { x: .064, y: .062, lean: .24, rArm: -.85, rArmBend: -.77, lArm: -.27,
+    rLeg: -.26, lLeg: .18, lLegBend: -.22, weapon: -.52, drape: .22, head: -.15 }],
+  [.50, { x: -.139, y: .072, lean: -.31, rArm: 1.5, rArmBend: .24, lArm: -.91,
+    rLeg: .26, lLeg: -.39, lLegBend: -.19, weapon: .47, drape: -.17, head: .16 }],
+  [.70, { x: -.082, y: .06, lean: -.19, rArm: 1.86, rArmBend: .11, lArm: -.49,
+    rLeg: .18, lLeg: -.25, weapon: .72, drape: -.36 }],
   [1, {}],
 ];
 const cast = [
@@ -65,35 +108,71 @@ const lunge = [
   [1, {}],
 ];
 
+function legStep(phase, length) {
+  // The foot travels backwards during stance, then lifts and arcs forward.
+  const stance = .62;
+  const lift = phase > stance ? Math.sin(Math.PI * (phase - stance) / (1 - stance)) : 0;
+  const stride = phase < stance ? 1 - 2 * phase / stance : mix(-1, 1, ease((phase - stance) / (1 - stance)));
+  return { sweep: stride * length, lift };
+}
+
 export function motionPose(actor, time, beast = false) {
   if (actor.deathAt != null) return poseKeys(beast ? beastFall : fall, clamp((time - actor.deathAt) / FALL_TIME, 0, 1));
   const hurt = time - (actor.lastHit ?? -5);
+  if (hurt >= 0 && hurt < HURT_TIME && actor.recoil) return poseKeys(hit, hurt / HURT_TIME);
   const action = actor.animation;
-  if (hurt >= 0 && hurt < HURT_TIME && (!action || action.start < actor.lastHit)) return poseKeys(hit, hurt / HURT_TIME);
-  if (action && time - action.start < action.length) {
+  if (action) {
     const relative = Math.max(0, time - action.start);
-    // Map the contact keyframe to the moment the combat simulation resolves the hit.
-    const progress = relative < action.impact ? .48 * relative / action.impact
-      : .48 + .52 * (relative - action.impact) / (action.length - action.impact);
-    const frames = beast ? lunge : ['strike', 'dash', 'slam'].includes(action.kind) ? slash : cast;
-    return poseKeys(frames, progress);
+    const freeze = action.landed && relative > action.impact ? action.freeze : 0;
+    const played = freeze ? Math.max(action.impact, relative - freeze) : relative;
+    if (played < action.length) {
+      const progress = played < action.impact ? .50 * played / action.impact
+        : .50 + .50 * (played - action.impact) / (action.length - action.impact);
+      const poses = beast ? lunge : action.kind === 'strike' ? (action.variation === 0 ? backhand : swing)
+        : ['cleave', 'dash', 'slam'].includes(action.kind) ? heavySlash : cast;
+      const posed = poseKeys(poses, progress);
+      if (!actor.moving || played <= action.recovery) return posed;
+      return blendPose(posed, gaitPose(actor, time), ease(clamp((played - action.recovery) / .15, 0, 1)));
+    }
   }
-  if (!actor.moving) {
-    const breathe = Math.sin(time * 3 + actor.y * .1);
-    return { y: breathe * .008, drape: breathe * .04, head: breathe * .024, tail: breathe * .12, rArm: breathe * .035 };
-  }
-  const angle = (actor.stride ?? 0) / (actor.running ? 13 : 10) + (actor.homeX ?? 0);
-  const cycle = Math.sin(angle), opposite = Math.cos(angle);
-  const swing = cycle * (actor.running ? .64 : .40);
-  return {
-    x: opposite * .017, y: -Math.abs(opposite) * (actor.running ? .061 : .034),
-    lean: (actor.running ? -.11 : -.035) + opposite * .035,
-    rLeg: swing, lLeg: -swing, rLegY: -Math.max(0, -opposite) * .077, lLegY: -Math.max(0, opposite) * .077,
-    rLegBend: -Math.max(0, -opposite) * (actor.running ? .76 : .47),
-    lLegBend: -Math.max(0, opposite) * (actor.running ? .76 : .47),
-    rArm: -swing * .83, lArm: swing * .83, head: opposite * .05, drape: swing * .38,
-    rFore: swing, lFore: -swing, rHind: -swing * .93, lHind: swing * .93, tail: swing * .7,
-  };
+  return gaitPose(actor, time);
+}
+
+function gaitPose(actor, time) {
+  const breathe = Math.sin(time * 2.5 + (actor.homeX ?? 0));
+  const rest = { y: breathe * .0035, drape: breathe * .028, head: breathe * .014, tail: breathe * .10, rArm: breathe * .021 };
+  const gait = actor.gait ?? (actor.moving ? 1 : 0);
+  if (gait < .025) return rest;
+  const run = actor.runBlend ?? Number(!!actor.running);
+  const offset = (actor.homeX ?? 0) / 131;
+  const phase = ((actor.walkPhase ?? (actor.stride ?? 0) / 91) + offset) % 1;
+  const left = legStep((phase + .5) % 1, mix(.30, .50, run));
+  const right = legStep(phase, mix(.30, .50, run));
+  const turn = Math.sin(phase * TAU);
+  return blendPose(rest, {
+    y: -.013 * Math.abs(turn) - .021 * run * Math.max(left.lift, right.lift),
+    x: turn * .013, lean: -.018 - run * .075 - turn * .028,
+    rLeg: right.sweep, lLeg: left.sweep,
+    rLegY: -.045 * right.lift, lLegY: -.045 * left.lift,
+    rLegBend: -right.lift * mix(.66, .94, run), lLegBend: -left.lift * mix(.66, .94, run),
+    rArm: -right.sweep * .53, lArm: -left.sweep * .57,
+    rArmBend: -.067 + right.lift * .23, lArmBend: .09 - left.lift * .21,
+    head: turn * .026, drape: Math.sin(phase * TAU - .71) * (.13 + run * .09), weapon: turn * .055,
+    rFore: right.sweep, lFore: left.sweep, rHind: -right.sweep * .92, lHind: -left.sweep * .92,
+    rForeY: -.038 * right.lift, lForeY: -.038 * left.lift,
+    rHindY: -.032 * left.lift, lHindY: -.032 * right.lift, tail: turn * .15,
+  }, gait);
+}
+
+export function stepGait(actor, dt) {
+  const active = Number(!!actor.moving);
+  const run = Number(!!actor.running);
+  actor.gait = mix(actor.gait ?? 0, active, 1 - Math.exp(-dt * (active ? 17 : 15)));
+  actor.runBlend = mix(actor.runBlend ?? 0, run, 1 - Math.exp(-dt * 12));
+  const stride = actor.stride ?? 0;
+  const increment = Math.max(0, stride - (actor.lastStride ?? stride));
+  actor.lastStride = stride;
+  actor.walkPhase = ((actor.walkPhase ?? 0) + increment / mix(92, 126, actor.runBlend)) % 1;
 }
 
 function heldItem(ctx, atlas, weapon, x, y) {
@@ -154,7 +233,7 @@ export function drawRig(ctx, image, name, actor, time, height) {
   ctx.rotate(pose.lean ?? 0);
   if (pose.flatten) ctx.scale(1.06, 1 - pose.flatten);
   if (rig.beast) {
-    for (const name of ['tail', 'lHind', 'lFore', 'rHind', 'rFore', 'body', 'head']) piece(ctx, image, parts[name], pose[name]);
+    for (const name of ['tail', 'lHind', 'lFore', 'rHind', 'rFore', 'body', 'head']) piece(ctx, image, parts[name], pose[name], (pose[name + 'Y'] ?? 0) * unit);
     return;
   }
   for (const name of ['drape', 'lLeg', 'rLeg', 'body', 'banner', 'lArm', 'rArm', 'head']) {

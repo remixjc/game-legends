@@ -2,7 +2,7 @@ import { Game } from './game.js';
 import { Battlefield } from './render.js';
 import { FALL_TIME } from './motion.js';
 import { renderSurvey } from './scenery.js';
-import { artUrl, classes, contracts, gear, zones, clamp } from './world.js';
+import { artUrl, classes, contracts, gear, medicine, zones, clamp } from './world.js';
 
 const storageKey = 'redname-village-v1';
 function load() {
@@ -17,8 +17,8 @@ const dialog = get('dialog');
 const dialogBody = get('dialog-body');
 const pressed = new Set();
 const supplies = [
-  { id: 'potion', name: '金创药', key: '3', price: 12, description: '恢复 85 点生命' },
-  { id: 'mana', name: '魔法药', key: '4', price: 10, description: '恢复 65 点法力' },
+  { id: 'potion', name: '金创药', key: '3', price: 12, description: '分 4 次恢复 72 点生命' },
+  { id: 'mana', name: '魔法药', key: '4', price: 10, description: '分 3 次恢复 60 点法力' },
   { id: 'scroll', name: '回城卷', key: 'R', price: 18, description: '脱离战斗后回营地' },
 ];
 const skillKeys = ['空格', '1', '2'];
@@ -74,9 +74,10 @@ for (const [index, name] of Object.keys(labels).entries()) {
 }
 mapCtx.stroke();
 
-function renderMeter(id, value, max) {
+function renderMeter(id, value, max, echo = value) {
   const node = get(id), whole = Math.ceil(value);
   node.style.setProperty('--fill', clamp(value / max * 100, 0, 100) + '%');
+  node.style.setProperty('--echo', clamp(echo / max * 100, 0, 100) + '%');
   node.setAttribute('aria-valuenow', whole);
   node.setAttribute('aria-valuemax', max);
   replaceText(node.querySelector('span'), whole + ' / ' + max);
@@ -116,7 +117,7 @@ function refresh() {
   const sig = supplies.map(item => p[item.id]).join('|');
   if (sig !== lastActionSig) {
     if (lastActionSig == null) get('items').innerHTML = supplies.map(({ id, name, key }) => buttonItem(
-      id, name, key, 'data-item="' + id + '"', '<i class="quantity" data-quantity="' + id + '"></i>')).join('');
+      id, name, key, 'data-item="' + id + '"', '<i class="quantity" data-quantity="' + id + '"></i>').replace('</button>', '<span class="cooldown" aria-hidden="true"><span></span></span></button>')).join('');
     lastActionSig = sig;
     for (const { id, name } of supplies) {
       const quantity = get('items').querySelector('[data-quantity="' + id + '"]');
@@ -125,19 +126,34 @@ function refresh() {
     }
   }
   replaceText(get('role-level'), role.name + ' · ' + p.level + ' 级');
-  renderMeter('hp', p.hp, game.maxHp);
+  renderMeter('hp', p.hp, game.maxHp, p.hpEcho ?? p.hp);
   renderMeter('mp', p.mp, game.maxMp);
   const nameStatus = get('name-status');
   const status = game.status;
   nameStatus.dataset.tone = { '红名': 'red', '黄名': 'yellow', '白名': 'white' }[status];
   replaceText(nameStatus.querySelector('b'), status);
   replaceText(nameStatus.querySelector('span'), '罪恶 ' + p.heat);
+  const combat = get('combat-status');
+  const seconds = Math.ceil(Math.max(0, game.pvpUntil - game.time));
+  combat.hidden = !seconds || game.zone !== 'plaza' || p.dead;
+  if (!combat.hidden) replaceText(combat, 'PK 脱战 ' + seconds + ' 秒');
+  const drinkButtons = get('items').querySelectorAll('button');
+  for (const [index, button] of [...drinkButtons].entries()) {
+    const id = supplies[index].id;
+    const dose = game.medicine[id];
+    const remaining = Math.max(0, (dose?.until ?? 0) - game.time);
+    const mask = button.querySelector('.cooldown');
+    mask.style.setProperty('--cool', (dose ? remaining / medicine[id].cooldown * 100 : 0) + '%');
+    replaceText(mask.firstElementChild, remaining ? remaining.toFixed(1) : '');
+  }
 
   get('target-frame').hidden = !target?.alive || p.dead;
   if (!get('target-frame').hidden) {
-    replaceText(get('target-kind'), target.remote ? '好友 PK' : target.pk ? '红名对手' : target.boss ? '首领' : '怪物');
+    const status = target.heat >= 60 ? '红名' : target.heat >= 25 ? '黄名' : '白名';
+    const type = target.pk ? (target.remote ? '好友 PK · ' : '校场 · ') + status : target.boss ? '首领' : target.elite ? '精英' : '怪物';
+    replaceText(get('target-kind'), type);
     replaceText(get('target-name'), target.name);
-    renderMeter('target-hp', target.hp, target.maxHp);
+    renderMeter('target-hp', target.hp, target.maxHp, target.hpEcho ?? target.hp);
   }
   get('prison-timer').hidden = game.zone !== 'prison';
   if (game.zone === 'prison') replaceText(get('prison-timer'),
@@ -188,8 +204,8 @@ function renderDialog() {
   if (activeDialog === 'guide') {
     dialogBody.innerHTML = '<ol class="guide"><li><b>走路与跑步</b>　单击地面行走，按住左键可持续寻路，右键跑步。WASD 和方向键也可移动，按住 Shift 加速。触屏轻触地面即可行走。</li>' +
       '<li><b>追击与站桩</b>　点击敌人会追击并普攻。Shift + 左键可原地攻击，1、2 或 F1、F2 释放技能，空格普攻。聚焦战场后按 Tab 换目标，Esc 停止并退出战场焦点。</li>' +
-      '<li><b>过图与补给</b>　点路牌或在行路图选目标，角色会走到出口；点药铺走近交易。E 拾取，3、4 喝药，R 脱战后回营地。手机可轻触光柱和快捷栏。</li>' +
-      '<li><b>红名</b>　主动攻击校场对手会变黄名，罪恶达到 60 成为红名。红名阵亡会掉落装备或金币，完成服刑后罪恶清零。</li>' +
+      '<li><b>过图与补给</b>　点路牌或在行路图选目标，角色会走到出口；点药铺走近交易。E 拾取，3、4 喝药，R 脱战后回营地。金币、补给和装备分开掉落，E 优先拾取近处装备。红蓝药分段恢复，喝药后有冷却。</li>' +
+      '<li><b>红名</b>　先打白名会加罪恶；反击或讨伐黄名、红名免罪。罪恶达到 60 会变红名。交战后需脱战才能出校场。红名阵亡时装备或金币会落地，服刑结束后洗白。</li>' +
       '<li><b>好友 PK</b>　邀请好友进入同一校场。单人模式的校场对手由电脑控制。</li></ol>';
   } else if (activeDialog === 'roles') {
     dialogBody.innerHTML = '<p>三门职业共享等级、金币和行囊。切换职业需要脱离战斗。</p>' +
@@ -200,7 +216,7 @@ function renderDialog() {
     dialogBody.innerHTML = '<p>' + p.gold + ' 金币 · ' + p.level + ' 级 · 经验 ' + p.xp + ' / ' + game.nextLevel +
       '</p>' + dialogRow('slash', game.role.weapon, '职业武器') +
       supplies.map(({ id, name }) => dialogRow(id, name, '持有 ' + p[id])).join('') +
-      p.bag.map(id => dialogRow(gear[id].icon, gear[id].name, '攻击 +' + gear[id].bonus,
+      p.bag.map(id => dialogRow(gear[id].icon, gear[id].name, '<span style="color:' + gear[id].color + '">' + gear[id].quality + '</span> · 攻击 +' + gear[id].bonus,
         '<button class="secondary" data-equip="' + id + '">' + (p.equipped === id ? '卸下' : '穿戴') + '</button>')).join('');
   } else if (activeDialog === 'shop') {
     dialogBody.innerHTML = '<p>持有 ' + p.gold + ' 金币。在营地休息会恢复生命和法力。</p>' +
@@ -330,7 +346,7 @@ window.addEventListener('keydown', event => {
     if (event.repeat) return;
     if (code === 'Tab') game.cycleTarget();
     if (code === 'Escape' && !game.player.dead) {
-      game.target = null; game.stopMoving();
+      game.target = null; game.bufferedCast = null; game.stopMoving();
       canvas.blur();
     }
     if (code === 'Space') game.cast(0, { stay: event.shiftKey });
@@ -358,22 +374,45 @@ get('sound').addEventListener('click', async () => {
   button.innerHTML = '<i aria-hidden="true"></i> 音效' + (soundOn ? '开' : '关');
   if (soundOn) playSound('item');
 });
+const tones = {
+  swing: [190, 72, .13, .035], hit: [238, 82, .12, .090], 'heavy-hit': [155, 48, .22, .15], block: [690, 316, .14, .095],
+  bolt: [575, 255, .15, .07], area: [340, 128, .21, .087], dash: [175, 75, .13, .065], shield: [466, 650, .18, .06],
+  heal: [380, 580, .19, .068], poison: [277, 166, .17, .045], down: [137, 51, .23, .11], item: [375, 610, .12, .055],
+  level: [400, 810, .24, .075], loot: [786, 1114, .27, .074], step: [97, 47, .10, .025], 'run-step': [124, 48, .105, .045],
+};
+const foley = { swing: [1120, .032], hit: [1810, .105], 'heavy-hit': [1750, .156], block: [3450, .085],
+  step: [225, .043], 'run-step': [255, .061], down: [173, .078] };
+let noise;
 function playSound(kind) {
   if (!soundOn || audio?.state !== 'running') return;
   const start = audio.currentTime;
+  const [high, low, length, peak] = tones[kind] ?? tones.item;
   const voice = audio.createOscillator(), gain = audio.createGain();
-  const tones = { strike: [146, 76], bolt: [560, 230], area: [330, 140], dash: [170, 66],
-    shield: [460, 630], heal: [380, 580], poison: [270, 165], down: [132, 54], item: [380, 590], level: [400, 810] };
-  const [high, low] = tones[kind] ?? tones.item;
-  voice.type = kind === 'strike' ? 'triangle' : 'sine';
+  voice.type = kind.includes('hit') || kind.includes('step') ? 'triangle' : 'sine';
   voice.frequency.setValueAtTime(high, start);
-  voice.frequency.exponentialRampToValueAtTime(low, start + .14);
+  voice.frequency.exponentialRampToValueAtTime(low, start + length * .71);
   gain.gain.setValueAtTime(.0001, start);
-  gain.gain.exponentialRampToValueAtTime(.083, start + .016);
-  gain.gain.exponentialRampToValueAtTime(.0001, start + .20);
+  gain.gain.exponentialRampToValueAtTime(peak, start + .012);
+  gain.gain.exponentialRampToValueAtTime(.0001, start + length);
   voice.connect(gain).connect(audio.destination);
   voice.start(start);
-  voice.stop(start + .21);
+  voice.stop(start + length + .01);
+  if (!foley[kind]) return;
+  if (!noise) {
+    noise = audio.createBuffer(1, Math.ceil(audio.sampleRate * .24), audio.sampleRate);
+    const sample = noise.getChannelData(0);
+    for (let i = 0; i < sample.length; i++) sample[i] = Math.random() * 2 - 1;
+  }
+  const [frequency, volume] = foley[kind];
+  const sample = audio.createBufferSource(), filter = audio.createBiquadFilter(), envelope = audio.createGain();
+  sample.buffer = noise;
+  filter.type = 'bandpass';
+  filter.frequency.value = frequency;
+  filter.Q.value = .84;
+  envelope.gain.setValueAtTime(volume, start);
+  envelope.gain.exponentialRampToValueAtTime(.0001, start + length * .84);
+  sample.connect(filter).connect(envelope).connect(audio.destination);
+  sample.start(start);
 }
 game.onSound = playSound;
 

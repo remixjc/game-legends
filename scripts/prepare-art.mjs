@@ -71,3 +71,16 @@ for (const [name, [file, left, top, width]] of Object.entries(icons)) {
   await sharp(source).extract({ left, top, width, height: width }).resize(88, 88)
     .webp({ quality: 90 }).toFile(output + name + '.webp');
 }
+
+const equipmentIcons = {
+  iron: ['warrior', 255, 183, 96],
+  bone: ['mage', 485, 226, 97],
+  ring: ['warrior', 626, 240, 98],
+  charm: ['warrior', 579, 154, 94],
+  relic: ['taoist', 594, 301, 98],
+};
+for (const [name, [role, left, top, width]] of Object.entries(equipmentIcons)) {
+  const source = await sharp(input + 'armor/' + role + '_armor_set.png').resize(750, 500).toBuffer();
+  await sharp(source).extract({ left, top, width, height: width }).resize(88, 88)
+    .modulate({ brightness: 1.15 }).webp({ quality: 91 }).toFile(output + name + '.webp');
+}

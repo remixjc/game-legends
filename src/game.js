@@ -1,23 +1,30 @@
-import { classes, zones, contracts, gear, spawnEnemies, distance, clamp } from './world.js';
+import { classes, zones, contracts, gear, attackPower, medicine, supplyNames, spawnEnemies, distance, clamp } from './world.js';
 import { lineOfTravel, planWalk, standable, stepOnMap, zoneRoute } from './navigation.js';
-import { attackTiming, turnFacing } from './motion.js';
+import { startMotion, stepGait, turnFacing } from './motion.js';
+import { enemyLoot, lootLabel } from './loot.js';
 
 const experience = level => 65 + (level - 1) * 48;
 const whole = (value, fallback, min = 0, max = 999999) =>
   Number.isFinite(value) ? clamp(Math.floor(value), min, max) : fallback;
 
 export class Game {
-  constructor(saved = {}) {
+  constructor(saved = {}, random = Math.random) {
     const kind = Object.hasOwn(classes, saved.kind) ? saved.kind : 'warrior';
     this.time = 0;
     this.zone = 'plaza';
     this.drops = [];
+    this.lootByZone = new Map();
+    this.mobsByZone = new Map();
+    this.random = random;
     this.effects = [];
     this.events = [];
     this.target = null;
     this.friend = null;
     this.cooldowns = [0, 0, 0];
-    this.nextHeatDecay = 20;
+    this.nextHeatDecay = 35;
+    this.pvpUntil = 0;
+    this.medicine = {};
+    this.lootDry = { field: whole(saved.lootDry?.field, 0, 0, 4), tomb: whole(saved.lootDry?.tomb, 0, 0, 4) };
     this.player = {
       kind, level: whole(saved.level, 1, 1, 99), xp: whole(saved.xp, 0),
       gold: whole(saved.gold, 30), heat: whole(saved.heat, 0, 0, 180),
@@ -42,11 +49,11 @@ export class Game {
   get maxMp() { return this.role.mp + (this.player.level - 1) * 10; }
   get nextLevel() { return experience(this.player.level); }
   get status() { return this.player.heat >= 60 ? '红名' : this.player.heat >= 25 ? '黄名' : '白名'; }
-  get locked() { return this.player.dead || this.zone === 'prison' || this.time - this.player.lastHit < 4; }
+  get locked() { return this.player.dead || this.zone === 'prison' || this.time - this.player.lastHit < 4 || this.pvpUntil > this.time; }
 
   snapshot() {
     const { kind, level, xp, gold, heat, potion, mana, scroll, bag, equipped, counts, claimed } = this.player;
-    return { kind, level, xp, gold, heat, potion, mana, scroll, bag, equipped, counts, claimed,
+    return { kind, level, xp, gold, heat, potion, mana, scroll, bag, equipped, counts, claimed, lootDry: this.lootDry,
       jailed: this.zone === 'prison' || (this.player.dead && this.deathPrison) };
   }
 
@@ -58,17 +65,21 @@ export class Game {
   hint(message) { this.notice = { message, until: this.time + 2.8 }; }
 
   fill() {
-    Object.assign(this.player, { hp: this.maxHp, mp: this.maxMp, lastHit: -15, shieldUntil: 0, dead: false, deathAt: null });
+    Object.assign(this.player, { hp: this.maxHp, mp: this.maxMp, lastHit: -15, shieldUntil: 0, dead: false, deathAt: null, recoil: null, hpEcho: null, poison: null });
+    this.medicine = {};
   }
 
   enter(zone, { silent = false, force = false, position, arrival } = {}) {
     if (!Object.hasOwn(zones, zone)) return false;
-    if (!force && this.locked && (!arrival || this.player.dead || this.zone === 'prison')) {
+    if (!force && this.locked && (!arrival || this.player.dead || this.zone === 'prison' || this.pvpUntil > this.time)) {
       this.hint(this.zone === 'prison' ? '完成服刑后才能离开地牢。' : this.player.dead ? '请先复活。' : '脱离战斗后才能前往其他地区。');
       return false;
     }
     if (!force && this.zone === zone) return false;
+    this.lootByZone.set(this.zone, this.drops);
+    if (this.enemies && this.zone !== 'prison') this.mobsByZone.set(this.zone, { at: this.time, enemies: this.enemies });
     this.zone = zone;
+    if (force) this.pvpUntil = 0;
     const map = zones[zone];
     const spawn = position ?? map.spawn;
     const exit = map.exits.find(([area]) => area === arrival);
@@ -76,9 +87,17 @@ export class Game {
     const point = exit ? { x: exit[1] + (spawn[0] - exit[1]) * 106 / inset, y: exit[2] + (spawn[1] - exit[2]) * 106 / inset }
       : { x: spawn[0], y: spawn[1] };
     Object.assign(this.player, standable(map, point) ? point : { x: spawn[0], y: spawn[1] },
-      { moving: false, running: false, stride: 0, animation: null, facing: 0, path: null });
+      { moving: false, running: false, stride: 0, lastStride: 0, walkPhase: 0, gait: 0, pace: 0, stopUntil: 0, animation: null, facing: 0, path: null });
     if (force || zone === 'village') this.fill();
-    this.enemies = spawnEnemies(zone, this.time);
+    const previous = this.mobsByZone.get(zone);
+    this.enemies = previous?.enemies ?? spawnEnemies(zone, this.time);
+    for (const enemy of this.enemies) {
+      enemy.swing = null;
+      enemy.windup = null;
+      if (enemy.alive && previous && this.time - previous.at > 8) {
+        Object.assign(enemy, { x: enemy.homeX, y: enemy.homeY, hostile: false, path: null, duelUntil: 0, animation: null });
+      }
+    }
     this.target = null;
     this.destination = null;
     this.pursuit = null;
@@ -88,7 +107,7 @@ export class Game {
     this.pendingCast = null;
     this.bufferedCast = null;
     this.effects = [];
-    this.drops = [];
+    this.drops = (this.lootByZone.get(zone) ?? []).filter(drop => drop.until > this.time);
     this.notice = null;
     if (!silent) this.log('你进入了' + zones[zone].name + '。', zone === 'prison' ? 'danger' : 'system');
     return true;
@@ -98,6 +117,9 @@ export class Game {
     if (!Object.hasOwn(classes, kind) || kind === this.player.kind) return false;
     if (this.locked || this.friend) { this.hint('请在脱离战斗并退出好友 PK 后切换职业。'); return false; }
     this.player.kind = kind;
+    this.bufferedCast = null;
+    this.pendingCast = null;
+    this.player.animation = null;
     this.cooldowns.fill(0);
     this.fill();
     this.log('已切换为' + this.role.name + '。', 'system');
@@ -115,6 +137,7 @@ export class Game {
 
   walk(x, y, { run = false } = {}) {
     if (this.player.dead) return;
+    this.bufferedCast = null;
     this.stopMoving();
     this.pathTo({ x, y }, run);
   }
@@ -165,6 +188,10 @@ export class Game {
       return;
     }
     const remaining = this.travelPlan;
+    if (this.pvpUntil > this.time) {
+      if (!this.interaction) this.hint('脱战后再通过校场出口。');
+      return;
+    }
     if (this.enter(action.kind, { arrival: this.zone }) && remaining.length) {
       this.approachExit(remaining[0]);
       this.travelPlan = remaining.slice(1);
@@ -190,14 +217,19 @@ export class Game {
     this.select(list[(index + 1) % list.length]);
   }
 
-  cast(index, { stay = false, point } = {}) {
+  recoveryUntil() {
+    const action = this.player.animation;
+    return action ? action.start + action.recovery + (action.landed ? action.freeze : 0) : 0;
+  }
+
+  cast(index, { stay = false, point, queued = false } = {}) {
     const skill = this.role.skills[index];
     const p = this.player;
     if (!skill || p.dead || this.cooldowns[index] > this.time) return false;
     if (p.mp < skill.cost) { this.hint('法力不足。'); return false; }
-    if (this.pendingCast) {
-      if (index !== 0) this.bufferedCast = { index, stay, point };
-      return index !== 0;
+    if (this.pendingCast || this.recoveryUntil() > this.time || p.stopUntil > this.time) {
+      if (!queued && index !== 0) this.bufferedCast = { index, stay, point, until: this.time + .75 };
+      return !queued && index !== 0;
     }
 
     const selfCast = skill.kind === 'heal' || skill.kind === 'shield';
@@ -206,18 +238,18 @@ export class Game {
     const canHit = target && distance(p, target) <= skill.range && lineOfTravel(zones[this.zone], p, target);
     if (target && !stay && this.pursuit !== target) this.select(target);
     if (!selfCast && !canHit && !stay) {
-      if (index !== 0) this.hint('目标超出技能范围。正在接近。');
+      if (index !== 0 && !queued) this.hint('正在接近目标。');
+      if (index !== 0 && !queued) this.bufferedCast = { index, stay, point, until: this.time + 2 };
       return false;
     }
     if (stay) this.stopMoving();
     if (target || point) turnFacing(p, (point ?? target).x - p.x, (point ?? target).y - p.y);
-    const timing = attackTiming(skill.kind);
-    p.animation = { ...timing, start: this.time, kind: skill.kind };
-    p.moving = false;
+    const timing = startMotion(p, skill.kind, this.time);
     p.mp -= skill.cost;
     this.cooldowns[index] = this.time + skill.cooldown;
     this.pendingCast = { index, skill, target: canHit ? target : null, at: this.time + timing.impact };
-    if (target === this.friend && target) this.friendMotion?.(index);
+    if (this.zone === 'plaza' && this.friend?.alive) this.friendMotion?.(index);
+    if (['strike', 'cleave', 'dash'].includes(skill.kind)) this.onSound?.('swing');
     return true;
   }
 
@@ -240,43 +272,85 @@ export class Game {
         });
         this.effect('trail', p, '#dae3ef', 0, from);
       }
-      this.effect(skill.kind, target, this.role.color, skill.kind === 'area' ? 115 : 74, from);
-      if (target === this.friend) this.friendStrike?.(index, from);
+      p.animation.landed = true;
+      if (!['strike', 'cleave'].includes(skill.kind)) this.effect(skill.kind, target, this.role.color, skill.kind === 'area' ? 115 : 74, from);
+      if (target === this.friend) {
+        this.engage(target, true);
+        this.friendStrike?.(index, from);
+      }
       else {
-        const damage = skill.damage + (p.level - 1) * 2 + (gear[p.equipped]?.bonus ?? 0);
+        const damage = attackPower(skill, p.level, p.equipped, target.pk);
         if (skill.kind === 'poison') {
           target.poisonUntil = this.time + 4.2;
           target.nextPoison = this.time + .8;
         }
-        this.hitEnemy(target, damage);
+        this.hitEnemy(target, damage, { kind: skill.kind, source: from });
         if (skill.kind === 'area') {
           for (const enemy of this.enemies) {
             if (enemy !== target && enemy.alive && distance(target, enemy) < 112 && lineOfTravel(zone, target, enemy)) {
-              this.hitEnemy(enemy, Math.round(damage * .62));
+              this.hitEnemy(enemy, Math.round(damage * .62), { kind: skill.kind, source: target });
             }
           }
         }
       }
-    } else if (skill.kind === 'strike' || skill.kind === 'dash') {
-      const angle = p.facing * Math.PI / 4;
-      this.effect('strike', { x: p.x + Math.sin(angle) * 42, y: p.y - Math.cos(angle) * 37 }, this.role.color, 45, from);
     }
-    this.onSound?.(skill.kind);
+    if (!['strike', 'cleave', 'dash'].includes(skill.kind)) this.onSound?.(skill.kind);
   }
 
-  hitEnemy(enemy, damage) {
+  engage(opponent, attacking) {
+    const newFight = (opponent.duelUntil ?? 0) <= this.time;
+    if (newFight) {
+      opponent.unlawful = attacking && (opponent.heat ?? 0) < 25;
+      if (opponent.unlawful) {
+        this.addHeat(30);
+        this.log('先攻白名 · 罪恶 +30', 'danger');
+      }
+    }
+    opponent.duelUntil = this.pvpUntil = this.time + 6;
+  }
+
+  winDuel(opponent) {
+    if (opponent.unlawful) {
+      this.addHeat(36);
+      this.log('击败白名对手 · 罪恶 +36', 'danger');
+    }
+    this.player.counts.pk++;
+    this.pvpUntil = Math.max(this.time + 2.5, ...[...this.enemies, this.friend]
+      .filter(other => other?.alive && other !== opponent && other.pk).map(other => other.duelUntil ?? 0));
+  }
+
+  wound(actor, amount, source, kind, guarded = false) {
+    const heavy = kind === 'cleave' || kind === 'slam' || kind === 'dash';
+    const quiet = kind === 'poison-tick';
+    const origin = Number.isFinite(source?.x) && Number.isFinite(source?.y) ? source : { x: actor.x - 1, y: actor.y };
+    const range = distance(actor, origin) || 1;
+    const height = actor === this.player ? 83 : (actor.size ?? 90) * .74;
+    this.effect('text', actor, guarded ? '#b6defe' : heavy ? '#ffc678' : actor === this.player ? '#ff8979' : '#ffe7c0',
+      height, null, (guarded ? '格挡 ' : '') + '−' + amount, heavy);
+    if (quiet) return;
+    actor.hpEcho = Math.max(actor.hp + amount, actor.hpEcho ?? 0);
+    actor.lastHit = this.time;
+    const dx = (actor.x - origin.x) / range, dy = (actor.y - origin.y) / range;
+    actor.recoil = { dx, dy, heavy, at: this.time, guarded };
+    actor.stopUntil = this.time + (heavy ? .125 : .073);
+    this.effect('impact', actor, guarded ? '#a3cfff' : heavy ? '#ffc370' : '#ffe0a7',
+      height * .69, { x: dx, y: dy }, '', heavy);
+    this.onSound?.(guarded ? 'block' : heavy ? 'heavy-hit' : 'hit');
+  }
+
+  hitEnemy(enemy, damage, { kind = 'strike', source = this.player } = {}) {
     if (!enemy.alive) return;
-    if (enemy.pk && !enemy.hostile) this.addHeat(32);
+    if (enemy.pk) this.engage(enemy, true);
     enemy.hostile = true;
-    enemy.hp = Math.max(0, enemy.hp - damage);
-    enemy.lastHit = this.time;
-    this.effect('text', enemy, enemy.boss ? '#ffc774' : '#ffdcac', enemy.size - 10, null, '−' + damage);
+    const amount = Math.min(enemy.hp, damage);
+    enemy.hp -= amount;
+    this.wound(enemy, amount, source, kind);
     if (enemy.hp > 0) return;
     enemy.alive = false;
     enemy.moving = false;
     enemy.deathAt = this.time;
     enemy.swing = null;
-    enemy.spawnAt = this.time + (enemy.boss ? 42 : enemy.pk ? 17 : 10);
+    enemy.spawnAt = this.time + (enemy.boss ? 72 : enemy.elite ? 38 : enemy.pk ? 29 : 12 + this.random() * 8);
     enemy.windup = null;
     if (this.target === enemy) { this.target = null; this.pursuit = null; }
     this.rewardXp(enemy.xp);
@@ -286,18 +360,10 @@ export class Game {
       if (this.prisonKills >= 2) this.prisonUntil = Math.min(this.prisonUntil, this.time + .86);
       return;
     }
-    if (enemy.pk) {
-      this.addHeat(32);
-      this.player.counts.pk++;
-    } else if (enemy.boss) this.player.counts.boss++;
+    if (enemy.pk) this.winDuel(enemy);
+    else if (enemy.boss) this.player.counts.boss++;
     else this.player.counts.hunt++;
-    const resting = { x: enemy.x, y: enemy.y + 12 };
-    const drop = standable(zones[this.zone], resting) ? resting : { x: enemy.x, y: enemy.y };
-    this.drops.push({
-      ...drop, gold: enemy.gold, until: this.time + 50,
-      item: enemy.boss ? 2 : enemy.art === 'skeleton' ? (this.player.counts.hunt % 2 === 0 ? 1 : null)
-        : enemy.pk || this.player.counts.hunt % 3 === 0 ? 0 : null,
-    });
+    this.scatter(enemy, enemyLoot(enemy, this.lootDry, this.random));
     this.onSound?.('down');
   }
 
@@ -308,7 +374,8 @@ export class Game {
     while (p.xp >= experience(p.level) && p.level < 99) {
       p.xp -= experience(p.level);
       p.level++;
-      this.fill();
+      p.hp = Math.min(this.maxHp, p.hp + 32);
+      p.mp = Math.min(this.maxMp, p.mp + 23);
       this.log('升到了 ' + p.level + ' 级！', 'system');
       this.effect('ring', p, '#ffeab3', 113);
       this.onSound?.('level');
@@ -319,17 +386,19 @@ export class Game {
   addHeat(amount) {
     const before = this.status;
     this.player.heat = clamp(this.player.heat + amount, 0, 180);
-    if (amount > 0) this.nextHeatDecay = this.time + 20;
+    if (amount > 0) this.nextHeatDecay = this.time + 32;
     if (this.status !== before) this.log('你的名号变为' + this.status + '。', 'danger');
   }
 
-  takeDamage(amount, source) {
+  takeDamage(amount, source, kind = 'strike') {
     const p = this.player;
     if (p.dead || this.zone === 'village') return;
-    if (p.shieldUntil > this.time) amount = Math.ceil(amount * .42);
-    p.lastHit = this.time;
+    if ((source.pk || source.remote) && kind !== 'poison-tick') this.engage(source, false);
+    const guarded = p.shieldUntil > this.time;
+    if (guarded) amount = Math.ceil(amount * .42);
+    amount = Math.min(Math.ceil(p.hp), amount);
     p.hp = Math.max(0, p.hp - amount);
-    this.effect('text', p, '#ff7b6d', 75, null, '−' + amount);
+    this.wound(p, amount, source, kind, guarded);
     if (p.hp > 0) return;
     p.dead = true;
     p.deathAt = this.time;
@@ -338,20 +407,26 @@ export class Game {
     this.stopMoving();
     p.moving = false;
     this.deathPrison = p.heat >= 60;
+    let lostLoot;
     if (this.deathPrison) {
       const item = p.equipped ?? p.bag.at(-1);
       if (item != null) {
         p.bag = p.bag.filter(held => held !== item);
         if (item === p.equipped) p.equipped = null;
+        lostLoot = { item };
         this.log('红名阵亡 · 掉落' + gear[item].name + '。', 'danger');
       } else {
         const lost = Math.min(20, p.gold);
         p.gold -= lost;
-        if (lost) this.log('红名阵亡 · 掉落 ' + lost + ' 金币。', 'danger');
+        if (lost) {
+          lostLoot = { gold: lost };
+          this.log('红名阵亡 · 掉落 ' + lost + ' 金币。', 'danger');
+        }
       }
     }
     this.log('你被' + source.name + '击倒。', 'danger');
-    if (source === this.friend) this.friendFall?.();
+    if (source === this.friend) this.friendFall?.(lostLoot);
+    else if (lostLoot) this.scatter(p, [lostLoot], 75);
     this.onSound?.('down');
   }
 
@@ -363,7 +438,7 @@ export class Game {
 
   startPrison() {
     this.enter('prison', { force: true });
-    this.prisonUntil = this.time + 24;
+    this.prisonUntil = this.time + 30 + clamp(Math.floor((this.player.heat - 60) / 9), 0, 14);
     this.prisonKills = 0;
   }
 
@@ -374,8 +449,10 @@ export class Game {
   }
 
   heal(amount) {
+    const previous = this.player.hp;
     this.player.hp = Math.min(this.maxHp, this.player.hp + amount);
-    this.effect('text', this.player, '#c0e49d', 79, null, '+' + amount);
+    const healed = Math.floor(this.player.hp - previous);
+    if (healed > 0) this.effect('text', this.player, '#c0e49d', 72, null, '+' + healed);
   }
 
   use(item) {
@@ -385,14 +462,17 @@ export class Game {
     if (item === 'scroll') {
       if (this.zone === 'village') { this.hint('你已经在营地。'); return false; }
       if (!this.enter('village')) return false;
-    } else if (item === 'potion') {
-      if (p.hp >= this.maxHp - 1) { this.hint('生命已满。'); return false; }
-      this.heal(Math.min(85, Math.ceil(this.maxHp - p.hp)));
-      this.effect('ring', p, '#b5d986', 66);
     } else {
-      if (p.mp >= this.maxMp - 1) { this.hint('法力已满。'); return false; }
-      p.mp = Math.min(this.maxMp, p.mp + 65);
-      this.effect('ring', p, '#87b2ff', 66);
+      const stat = item === 'potion' ? 'hp' : 'mp';
+      const max = item === 'potion' ? this.maxHp : this.maxMp;
+      if (p[stat] >= max - 1) { this.hint(item === 'potion' ? '生命已满。' : '法力已满。'); return false; }
+      if (this.medicine[item]?.until > this.time) {
+        this.hint(supplyNames[item] + '还在冷却。');
+        return false;
+      }
+      const dose = medicine[item];
+      this.medicine[item] = { ...dose, remaining: dose.ticks, next: this.time + .18, until: this.time + dose.cooldown };
+      this.effect('ring', p, item === 'potion' ? '#badc8a' : '#8ab7ff', 62);
     }
     p[item]--;
     this.onSound?.('item');
@@ -425,33 +505,77 @@ export class Game {
     return true;
   }
 
+  scatter(point, entries, lifetime = 65) {
+    if (!entries.length) return;
+    const offset = this.random() * Math.PI * 2;
+    for (const [index, entry] of entries.entries()) {
+      const angle = offset + index * Math.PI * 2 / entries.length;
+      const radius = entries.length === 1 ? 12 : 31 + index % 2 * 12;
+      const landing = { x: point.x + Math.cos(angle) * radius, y: point.y + Math.sin(angle) * radius * .74 };
+      const fallback = { x: point.x + Math.cos(angle) * 15, y: point.y + Math.sin(angle) * 11 };
+      const spot = [landing, fallback].find(candidate => standable(zones[this.zone], candidate)) ?? point;
+      this.drops.push({ x: spot.x, y: spot.y, ...entry, born: this.time, until: this.time + lifetime });
+    }
+    if (entries.some(entry => entry.item != null && gear[entry.item].bonus > 4)) this.onSound?.('loot');
+  }
+
   collect(drop) {
     if (this.player.dead || !this.drops.includes(drop)) return;
-    if (distance(this.player, drop) > 72 || !lineOfTravel(zones[this.zone], this.player, drop)) {
+    if (distance(this.player, drop) > 59 || !lineOfTravel(zones[this.zone], this.player, drop)) {
       this.walk(drop.x, drop.y);
       this.dropTarget = drop;
       return;
     }
     this.drops = this.drops.filter(other => other !== drop);
     this.dropTarget = null;
-    this.player.gold += drop.gold;
-    if (drop.item != null && !this.player.bag.includes(drop.item)) {
-      this.player.bag.push(drop.item);
-      this.log('拾取' + gear[drop.item].name + ' · 可在行囊穿戴', 'system');
-    } else if (drop.item != null) this.player.gold += 8;
-    this.effect('text', drop, '#f2c46e', 40, null, '+' + drop.gold + ' 金币');
-    this.onSound?.('item');
+    if (drop.item != null) {
+      const item = gear[drop.item];
+      if (!this.player.bag.includes(drop.item)) {
+        this.player.bag.push(drop.item);
+        this.log('拾取' + item.name + ' · 可在行囊穿戴', 'system');
+      } else {
+        const sale = item.bonus * 3;
+        this.player.gold += sale;
+        this.log('拾取重复装备 · +' + sale + ' 金币', 'system');
+      }
+      this.effect('text', drop, item.color, 23, null, item.name);
+    } else if (drop.supply) {
+      const p = this.player;
+      if (p[drop.supply] < 99) p[drop.supply]++;
+      else p.gold += 4;
+      this.effect('text', drop, '#dac3a2', 21, null, '+' + lootLabel(drop));
+    } else {
+      this.player.gold += drop.gold;
+      this.effect('text', drop, '#efc476', 22, null, '+' + lootLabel(drop));
+    }
+    this.onSound?.(drop.item != null ? 'loot' : 'item');
   }
 
   pickNearby() {
-    const nearest = this.drops.slice().sort((a, b) => distance(this.player, a) - distance(this.player, b))[0];
+    const priority = drop => distance(this.player, drop) - (drop.item != null ? 60 : drop.supply ? 13 : 0);
+    const nearest = this.drops.filter(drop => distance(this.player, drop) < 148)
+      .sort((a, b) => priority(a) - priority(b))[0];
     if (nearest) this.collect(nearest);
     else this.hint('附近没有掉落。');
   }
 
-  effect(kind, point, color, size, from = null, text = '') {
-    const life = kind === 'text' ? .85 : .42;
-    this.effects.push({ kind, x: point.x, y: point.y, color, size, from, text, until: this.time + life, life });
+  tickMedicine() {
+    const p = this.player;
+    for (const [item, dose] of Object.entries(this.medicine)) {
+      if (!dose.remaining || this.time < dose.next) continue;
+      const stat = item === 'potion' ? 'hp' : 'mp';
+      const max = item === 'potion' ? this.maxHp : this.maxMp;
+      const amount = Math.max(0, Math.min(max - p[stat], dose.total / dose.ticks));
+      p[stat] += amount;
+      if (amount >= 1) this.effect('text', p, item === 'potion' ? '#b9dd91' : '#a5caff', 62, null, '+' + Math.ceil(amount));
+      dose.remaining--;
+      dose.next += dose.interval;
+    }
+  }
+
+  effect(kind, point, color, size, from = null, text = '', heavy = false) {
+    const life = kind === 'text' ? .78 : kind === 'impact' ? heavy ? .29 : .23 : kind === 'step' ? .25 : .42;
+    this.effects.push({ kind, x: point.x, y: point.y, color, size, from, text, heavy, until: this.time + life, life });
   }
 
   tick(dt, direction = null, attack = false, stand = false) {
@@ -461,12 +585,23 @@ export class Game {
     const p = this.player;
     if (p.dead) return;
     if (this.zone === 'prison' && this.time >= this.prisonUntil) { this.release(); return; }
-    if (p.heat > 0 && this.zone !== 'prison' && this.time > this.nextHeatDecay && this.time - p.lastHit > 6) {
+    if (p.heat > 0 && this.zone !== 'prison' && this.time > this.nextHeatDecay && this.time - p.lastHit > 10 && this.pvpUntil <= this.time) {
       this.addHeat(-4);
-      this.nextHeatDecay = this.time + 12;
+      this.nextHeatDecay = this.time + 15;
     }
-    p.mp = Math.min(this.maxMp, p.mp + dt * 2.8);
-    if (this.zone === 'village' || this.time - p.lastHit > 5) p.hp = Math.min(this.maxHp, p.hp + dt * (this.zone === 'village' ? 26 : 3));
+    const poison = p.poison;
+    if (poison && this.time >= poison.next) {
+      poison.next += .75;
+      if (--poison.ticks === 0) p.poison = null;
+      this.takeDamage(5, poison.source, 'poison-tick');
+      if (p.dead) return;
+    }
+    this.tickMedicine();
+    this.tickHealthEcho(p, dt);
+    p.mp = Math.min(this.maxMp, p.mp + dt * (this.zone === 'village' ? 13 : 2.0));
+    if (this.zone === 'village' || this.time - p.lastHit > 9 && this.pvpUntil <= this.time) {
+      p.hp = Math.min(this.maxHp, p.hp + dt * (this.zone === 'village' ? 26 : 1.6));
+    }
 
     p.moving = false;
     p.running = false;
@@ -475,29 +610,41 @@ export class Game {
       this.pendingCast = null;
       this.resolveCast(action);
     }
-    if (!this.pendingCast && this.bufferedCast && this.time >= (p.animation?.start ?? 0) + .26) {
-      const { index, stay, point } = this.bufferedCast;
+    if (direction) {
       this.bufferedCast = null;
-      this.cast(index, { stay, point });
+      this.stopMoving();
     }
-    if (direction) this.stopMoving();
-    if (!this.pendingCast && !stand) {
+    if (this.bufferedCast) {
+      const buffered = this.bufferedCast;
+      if (buffered.until <= this.time || this.cast(buffered.index, { ...buffered, queued: true })) this.bufferedCast = null;
+    }
+    const canMove = !this.pendingCast && this.recoveryUntil() <= this.time && (p.stopUntil ?? 0) <= this.time && !stand;
+    const goal = this.pursuit?.alive ? this.pursuit : null;
+    const reachable = goal && lineOfTravel(zones[this.zone], p, goal);
+    const chasing = goal && (!reachable || distance(p, goal) > this.role.skills[0].range * .88);
+    const traveling = !goal && this.destination;
+    const moving = canMove && (direction || chasing || traveling);
+    p.pace = moving ? Math.min(1, (p.pace ?? 0) + dt * 12) : 0;
+    if (moving) {
+      const step = this.role.speed * p.pace * dt;
       if (direction) {
         p.running = !!direction.run;
-        this.move(p, direction.x * 1000, direction.y * 1000, this.role.speed * dt * (p.running ? 1.65 : 1));
+        this.move(p, direction.x * 1000, direction.y * 1000, step * (p.running ? 1.65 : 1));
+      } else if (chasing) {
+        p.running = distance(p, goal) > this.role.skills[0].range + 82;
+        if (distance(p, goal) > 11) this.seek(p, goal, step * (p.running ? 1.58 : 1));
       } else {
-        const goal = this.pursuit?.alive ? this.pursuit : null;
-        const reachable = goal && lineOfTravel(zones[this.zone], p, goal);
-        if (goal && (!reachable || distance(p, goal) > this.role.skills[0].range * .83)) {
-          p.running = true;
-          this.seek(p, goal, this.role.speed * dt * 1.50);
-        } else if (!goal && this.destination) {
-          p.running = p.runTo;
-          if (!this.walkPath(p, this.role.speed * dt * (p.runTo ? 1.65 : 1))) this.destination = null;
-        }
+        p.running = p.runTo && distance(p, this.destination) > 45;
+        if (!this.walkPath(p, step * (p.running ? 1.65 : 1))) this.destination = null;
       }
     }
-    if (this.dropTarget && distance(p, this.dropTarget) <= 72 && lineOfTravel(zones[this.zone], p, this.dropTarget)) this.collect(this.dropTarget);
+    const foot = Math.floor((p.walkPhase ?? 0) * 2);
+    stepGait(p, dt);
+    if (p.moving && Math.floor(p.walkPhase * 2) !== foot) {
+      this.effect('step', p, zones[this.zone].tint, p.running ? 15 : 10);
+      this.onSound?.(p.running ? 'run-step' : 'step');
+    }
+    if (this.dropTarget && distance(p, this.dropTarget) <= 59 && lineOfTravel(zones[this.zone], p, this.dropTarget)) this.collect(this.dropTarget);
     this.checkInteraction();
     if (attack) this.cast(0, { stay: stand });
     else if (this.pursuit?.alive && distance(p, this.pursuit) <= this.role.skills[0].range &&
@@ -505,6 +652,7 @@ export class Game {
     const zone = this.zone;
     for (const enemy of this.enemies) {
       this.tickEnemy(enemy, dt);
+      stepGait(enemy, dt);
       if (this.zone !== zone || p.dead) break;
     }
   }
@@ -546,17 +694,24 @@ export class Game {
     }
   }
 
+  tickHealthEcho(actor, dt) {
+    if (this.time - actor.lastHit < .15) return;
+    actor.hpEcho = Math.max(actor.hp, (actor.hpEcho ?? actor.hp) - dt * (actor.maxHp ?? this.maxHp) * 1.42);
+  }
+
   tickEnemy(enemy, dt) {
     if (!enemy.alive) {
       if (this.zone === 'prison' || this.time < enemy.spawnAt) return;
       Object.assign(enemy, { x: enemy.homeX, y: enemy.homeY, alive: true, hp: enemy.maxHp,
         hostile: false, poisonUntil: 0, lastAttack: this.time, lastSpecial: this.time, lastHit: -5,
-        stride: 0, path: null, animation: null, deathAt: null, swing: null });
+        stride: 0, walkPhase: 0, gait: 0, path: null, animation: null, deathAt: null, swing: null,
+        lastStride: 0, stopUntil: 0, recoil: null, hpEcho: null, duelUntil: 0, unlawful: false, tonic: false });
     }
     enemy.moving = false;
+    this.tickHealthEcho(enemy, dt);
     if (enemy.poisonUntil > this.time && enemy.nextPoison <= this.time) {
       enemy.nextPoison = this.time + .85;
-      this.hitEnemy(enemy, 10 + this.player.level);
+      this.hitEnemy(enemy, 10 + this.player.level, { kind: 'poison-tick' });
       if (!enemy.alive) return;
     }
     const p = this.player;
@@ -565,7 +720,7 @@ export class Game {
     const zone = zones[this.zone];
     if (enemy.windup) {
       if (this.time < enemy.windup.until) return;
-      if (Math.hypot(p.x - enemy.windup.x, (p.y - enemy.windup.y) / .65) <= 99) this.takeDamage(enemy.damage, enemy);
+      if (Math.hypot(p.x - enemy.windup.x, (p.y - enemy.windup.y) / .65) <= 99) this.takeDamage(enemy.damage, enemy, 'slam');
       this.effect('area', enemy.windup, '#ff7247', 110);
       enemy.windup = null;
       enemy.lastAttack = this.time;
@@ -575,33 +730,38 @@ export class Game {
       if (this.time < enemy.swing.at) return;
       const { kind } = enemy.swing;
       enemy.swing = null;
-      if (delta <= enemy.range + 14 && lineOfTravel(zone, enemy, p)) {
-        this.effect(kind, p, '#ec7767', 50, enemy);
-        this.takeDamage(enemy.boss ? 17 : enemy.damage, enemy);
+      if (delta <= enemy.range + 10 && lineOfTravel(zone, enemy, p)) {
+        enemy.animation.landed = true;
+        if (kind === 'bolt') this.effect(kind, p, '#ec7767', 50, enemy);
+        this.takeDamage(enemy.boss ? 17 : enemy.damage, enemy, kind);
       }
       return;
     }
     const home = { x: enemy.homeX, y: enemy.homeY };
     if (delta < enemy.active) enemy.hostile = true;
     if (delta > 310 && this.time - enemy.lastHit > 3) enemy.hostile = false;
+    if ((enemy.stopUntil ?? 0) > this.time) return;
     if (!enemy.hostile) {
       if (distance(enemy, home) > 5) this.seek(enemy, home, enemy.speed * .62 * dt);
       return;
     }
     const reachable = lineOfTravel(zone, enemy, p);
     turnFacing(enemy, p.x - enemy.x, p.y - enemy.y);
+    if (enemy.pk && !enemy.tonic && enemy.hp < enemy.maxHp * .30) {
+      enemy.tonic = true;
+      enemy.hp = Math.min(enemy.maxHp, enemy.hp + 29);
+      this.effect('text', enemy, '#bddd9b', 60, null, '+29');
+    }
     if (enemy.boss && delta < 218 && this.time - enemy.lastSpecial > 3.1 && reachable) {
-      const timing = attackTiming('slam');
+      const timing = startMotion(enemy, 'slam', this.time);
       enemy.lastSpecial = this.time;
-      enemy.animation = { ...timing, start: this.time, kind: 'slam' };
       enemy.windup = { x: p.x, y: p.y, until: this.time + timing.impact };
       return;
     }
-    if (delta <= enemy.range && reachable && this.time - enemy.lastAttack > (enemy.boss ? 1.6 : 1.25)) {
+    if (delta <= enemy.range && reachable && this.time - enemy.lastAttack > (enemy.boss ? 1.46 : enemy.pk ? .96 : enemy.elite ? 1.08 : 1.29)) {
       const kind = enemy.art === 'mage' ? 'bolt' : 'strike';
-      const timing = attackTiming(kind);
+      const timing = startMotion(enemy, kind, this.time);
       enemy.lastAttack = this.time;
-      enemy.animation = { ...timing, start: this.time, kind };
       enemy.swing = { kind, at: this.time + timing.impact };
     } else if (!reachable || delta > enemy.range * .88) this.seek(enemy, p, enemy.speed * dt);
   }

@@ -1,8 +1,9 @@
 import { Peer } from 'peerjs';
-import { classes, clamp, distance, HEIGHT, WIDTH } from './world.js';
-import { attackTiming, turnFacing } from './motion.js';
+import { attackPower, classes, clamp, distance, gear, HEIGHT, WIDTH } from './world.js';
+import { startMotion, stepGait, turnFacing } from './motion.js';
+import { lineOfTravel } from './navigation.js';
 
-const prefix = 'redname-v2-';
+const prefix = 'redname-v3-';
 const textError = type => ({
   'peer-unavailable': '邀请不存在或房主已退出，请确认口令。',
   'browser-incompatible': '当前浏览器无法建立好友连接。',
@@ -30,10 +31,10 @@ export class Duel {
       if (this.host) {
         clearTimeout(this.timeout);
         this.handlers.invite(this.code);
-      } else this.attach(this.peer.connect(prefix + this.code, { label: 'redname-pk-v2', reliable: true, serialization: 'json' }));
+      } else this.attach(this.peer.connect(prefix + this.code, { label: 'redname-pk-v3', reliable: true, serialization: 'json' }));
     });
     this.peer.on('connection', connection => {
-      if (!this.host || this.connection || connection.label !== 'redname-pk-v2') {
+      if (!this.host || this.connection || connection.label !== 'redname-pk-v3') {
         connection.on('open', () => connection.close());
         return;
       }
@@ -62,7 +63,10 @@ export class Duel {
       };
       game.friendStrike = (index, from) => this.strike(index, from);
       game.friendMotion = index => this.send({ type: 'motion', index });
-      game.friendFall = () => this.send({ type: 'fall' });
+      game.friendFall = loot => {
+        const { x, y } = game.player;
+        this.send({ type: 'fall', loot, x: Math.round(x), y: Math.round(y) });
+      };
       game.log('好友已加入校场。', 'system');
       this.sendPresence();
       this.handlers.paired();
@@ -78,9 +82,9 @@ export class Duel {
 
   sendPresence() {
     const { game } = this;
-    const { x, y, hp, kind, facing, moving, running, dead } = game.player;
+    const { x, y, hp, kind, facing, moving, running, dead, heat, level, equipped } = game.player;
     this.send({ type: 'presence', x: Math.round(x), y: Math.round(y), hp: Math.ceil(hp), kind,
-      facing, moving, running, fighting: game.zone === 'plaza' && !dead, fallen: game.zone === 'plaza' && dead, hpMax: game.maxHp });
+      facing, moving, running, heat, level, equipped, fighting: game.zone === 'plaza' && !dead, fallen: game.zone === 'plaza' && dead, hpMax: game.maxHp });
   }
 
   tick(dt) {
@@ -91,6 +95,11 @@ export class Duel {
     friend.renderX = (friend.renderX ?? friend.x) + (friend.x - (friend.renderX ?? friend.x)) * easing;
     friend.renderY = (friend.renderY ?? friend.y) + (friend.y - (friend.renderY ?? friend.y)) * easing;
     friend.renderStride = (friend.renderStride ?? friend.stride) + (friend.stride - (friend.renderStride ?? friend.stride)) * easing;
+    const phase = friend.stride;
+    friend.stride = friend.renderStride;
+    stepGait(friend, dt);
+    friend.stride = phase;
+    this.game.tickHealthEcho(friend, dt);
     if (now - this.lastPresence > .075) {
       this.lastPresence = now;
       this.sendPresence();
@@ -99,7 +108,6 @@ export class Duel {
 
   strike(index, from) {
     const game = this.game;
-    if (this.pendingWin == null || this.pendingWin + 5 < game.time) game.addHeat(32);
     this.pendingWin = game.time;
     this.send({ type: 'strike', index, x: Math.round(from.x), y: Math.round(from.y) });
   }
@@ -124,8 +132,16 @@ export class Duel {
       enemy.running = data.running === true && enemy.moving;
       enemy.maxHp = clamp(data.hpMax, 1, 2000);
       const hp = clamp(data.hp, 0, enemy.maxHp);
-      if (hp < enemy.hp && enemy.alive && hp > 0) enemy.lastHit = game.time;
+      const previousHp = enemy.hp;
       enemy.hp = hp;
+      if (enemy.hasPresence && hp < previousHp && enemy.alive && game.zone === 'plaza') {
+        const strike = game.player.animation?.landed ? game.player.animation.kind : 'strike';
+        game.wound(enemy, previousHp - hp, game.player, strike);
+      }
+      enemy.hasPresence = true;
+      enemy.level = Number.isInteger(data.level) ? clamp(data.level, 1, 99) : 1;
+      enemy.equipped = Number.isInteger(data.equipped) && gear[data.equipped] ? data.equipped : null;
+      enemy.heat = Number.isFinite(data.heat) ? clamp(data.heat, 0, 180) : 0;
       enemy.art = data.kind;
       enemy.name = '好友 · ' + classes[data.kind].name;
       enemy.alive = data.fighting === true && enemy.hp > 0;
@@ -137,21 +153,27 @@ export class Duel {
       if (!skill || !enemy.alive || this.remoteMotions[data.index] > game.time) return;
       this.remoteMotions[data.index] = game.time + skill.cooldown - .08;
       turnFacing(enemy, game.player.x - enemy.x, game.player.y - enemy.y);
-      enemy.animation = { ...attackTiming(skill.kind), start: game.time, kind: skill.kind };
+      startMotion(enemy, skill.kind, game.time);
     } else if (data.type === 'strike') {
       const skill = Number.isInteger(data.index) && classes[enemy.art].skills[data.index];
       if (!skill?.damage || !enemy.alive || game.zone !== 'plaza' || game.player.dead ||
         ![data.x, data.y].every(Number.isFinite) || distance(enemy, data) > (skill.kind === 'dash' ? 310 : 95) ||
-        distance(game.player, data) > skill.range + 29 || this.remoteAttacks[data.index] > game.time) return;
+        distance(game.player, data) > skill.range + 23 || !lineOfTravel(game.zoneData, data, game.player) || this.remoteAttacks[data.index] > game.time) return;
       this.remoteAttacks[data.index] = game.time + skill.cooldown - .1;
-      game.effect(skill.kind, game.player, classes[enemy.art].color, 82, data);
-      game.takeDamage(skill.damage + (skill.kind === 'poison' ? 11 : 0), enemy);
-      game.onSound?.(skill.kind);
-    } else if (data.type === 'fall' && this.pendingWin != null && this.pendingWin + 4 > game.time && game.zone === 'plaza') {
+      if (enemy.animation?.kind === skill.kind) enemy.animation.landed = true;
+      if (!['strike', 'cleave'].includes(skill.kind)) game.effect(skill.kind, game.player, classes[enemy.art].color, 82, data);
+      if (skill.kind === 'poison') game.player.poison = { source: enemy, next: game.time + .75, ticks: 3 };
+      game.takeDamage(attackPower(skill, enemy.level ?? 1, enemy.equipped, true), enemy, skill.kind);
+    } else if (data.type === 'fall' && this.pendingWin != null && this.pendingWin + 6 > game.time && game.zone === 'plaza') {
       this.pendingWin = null;
-      game.player.counts.pk++;
-      game.addHeat(32);
+      game.winDuel(enemy);
       game.rewardXp(42);
+      const loot = data.loot;
+      const position = [data.x, data.y].every(Number.isFinite) && distance(enemy, data) < 84 ? data : enemy;
+      if (enemy.heat >= 60 && loot && typeof loot === 'object') {
+        if (Number.isInteger(loot.item) && gear[loot.item]) game.scatter(position, [{ item: loot.item }], 75);
+        else if (Number.isInteger(loot.gold) && loot.gold > 0 && loot.gold <= 20) game.scatter(position, [{ gold: loot.gold }], 75);
+      }
       game.log('你在好友 PK 中击败了对手。', 'danger');
     }
   }
@@ -168,6 +190,7 @@ export class Duel {
     this.peer.destroy();
     if (this.game.target === this.game.friend) this.game.target = null;
     if (this.game.pursuit === this.game.friend) this.game.pursuit = null;
+    this.game.player.poison = null;
     this.game.friend = null;
     this.game.friendStrike = null;
     this.game.friendMotion = null;

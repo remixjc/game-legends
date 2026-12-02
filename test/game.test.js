@@ -3,7 +3,8 @@ import test from 'node:test';
 import { Game } from '../src/game.js';
 import { distance, zones } from '../src/world.js';
 import { planWalk, lineOfTravel, standable } from '../src/navigation.js';
-import { attackTiming, motionPose, turnFacing } from '../src/motion.js';
+import { attackTiming, motionPose, startMotion, turnFacing } from '../src/motion.js';
+import { enemyLoot } from '../src/loot.js';
 
 function advance(game, seconds, direction) {
   for (let time = 0; time < seconds; time += .025) game.tick(.025, direction);
@@ -16,13 +17,14 @@ test('an AI opponent can be defeated, looted, and counted toward a bounty', () =
   assert.equal(game.cast(1), true);
   assert.equal(game.status, '白名');
   assert.equal(game.cast(2), true);
-  advance(game, .19);
+  advance(game, .28);
   assert.equal(game.status, '黄名');
-  advance(game, 1.6);
+  advance(game, 3.15);
   assert.equal(opponent.alive, false);
   assert.equal(game.status, '红名');
   assert.equal(game.player.counts.pk, 1);
   game.pickNearby();
+  advance(game, .65);
   assert.deepEqual(game.player.bag, [0]);
   assert(game.equip(0));
   const gold = game.player.gold;
@@ -52,7 +54,7 @@ test('a red-name death loses equipment and restores the prison state after reloa
 
 test('prison time expires and wipes heat without combat', () => {
   const game = new Game({ heat: 112, jailed: true });
-  advance(game, 25);
+  advance(game, 38);
   assert.equal(game.zone, 'village');
   assert.equal(game.player.heat, 0);
 });
@@ -90,7 +92,8 @@ test('held movement approaches walking speed and remains in a map’s bounds', (
   const game = new Game();
   const start = { ...game.player };
   advance(game, .5, { x: 1, y: 0 });
-  assert(Math.abs(distance(start, game.player) - game.role.speed * .5) < 1);
+  assert(distance(start, game.player) > game.role.speed * .45);
+  assert(distance(start, game.player) < game.role.speed * .5);
   advance(game, 20, { x: 1, y: 0 });
   assert(standable(zones.plaza, game.player));
   assert(game.player.x > 808 && game.player.x < 1357);
@@ -131,27 +134,113 @@ test('attacks land on their contact frame and can miss after the target steps aw
   const health = opponent.hp;
   assert(game.cast(1));
   assert.equal(opponent.hp, health);
-  assert.equal(game.player.animation.impact, attackTiming('strike').impact);
+  assert.equal(game.player.animation.impact, attackTiming('cleave').impact);
   opponent.x += 125;
-  advance(game, .18);
+  advance(game, .29);
   assert.equal(opponent.hp, health);
+  assert(!game.effects.some(effect => effect.kind === 'impact'));
 });
 
 test('animation uses opposite stride phases, facing changes, recoil and a persistent final fall', () => {
-  const actor = { moving: true, y: 490, stride: 17, face: 1 };
+  const actor = { moving: true, y: 490, walkPhase: .09, face: 1 };
   const gait = motionPose(actor, 1);
-  assert(Math.abs(gait.lLeg) > .2 && gait.lLeg === -gait.rLeg);
+  assert(gait.lLeg < 0 && gait.rLeg > .19);
+  assert(motionPose({ ...actor, walkPhase: .77 }, 1).rLegBend < -.5);
   const animal = motionPose(actor, 1, true);
   assert(animal.rFore * animal.rHind < 0);
   turnFacing(actor, -20, -20);
   assert.equal(actor.facing, 7);
-  actor.animation = { start: 1, ...attackTiming('strike'), kind: 'strike' };
-  assert(motionPose(actor, 1.15).rArm > 1);
+  startMotion(actor, 'strike', 1);
+  assert(motionPose(actor, 1.18).rArm > 1.45);
+  const repeat = {};
+  startMotion(repeat, 'strike', 1);
+  startMotion(repeat, 'strike', 1.6);
+  assert(motionPose(repeat, 1.78).rArm < 1);
   actor.lastHit = 1.2;
+  actor.recoil = { at: 1.2 };
   assert(motionPose(actor, 1.27).lArm > 0);
   actor.deathAt = 1.5;
   const final = motionPose(actor, 3);
   assert(final.lean > 1);
   assert.deepEqual(final, motionPose(actor, 7));
   assert(motionPose(actor, 3, true).flatten > .3);
+});
+
+
+test('a red bounty is lawful and an attacked player can return fire without accruing crime', () => {
+  const game = new Game({}, () => .5);
+  const outlaw = game.enemies[1];
+  game.hitEnemy(outlaw, outlaw.hp);
+  assert.equal(game.player.heat, 0);
+  const challenger = game.enemies[0];
+  game.takeDamage(8, challenger);
+  game.hitEnemy(challenger, challenger.hp);
+  assert.equal(game.player.heat, 0);
+  assert.equal(game.player.counts.pk, 2);
+});
+
+test('a fresh attack starts a PK timer, blocks exits, and charges crime once per fight', () => {
+  const game = new Game({}, () => .5);
+  const challenger = game.enemies[0];
+  game.hitEnemy(challenger, 11);
+  game.hitEnemy(challenger, 11);
+  assert.equal(game.player.heat, 30);
+  assert(game.pvpUntil > game.time);
+  assert.equal(game.enter('village', { arrival: 'plaza' }), false);
+  game.hitEnemy(challenger, challenger.hp);
+  assert.equal(game.player.heat, 66);
+  advance(game, 2.6);
+  assert(game.enter('village', { arrival: 'plaza' }));
+});
+
+test('red death leaves a recoverable item on the map until it expires', () => {
+  const game = new Game({ heat: 80, bag: [3], equipped: 3 }, () => .5);
+  game.takeDamage(game.maxHp, game.enemies[0]);
+  assert(!game.player.bag.includes(3));
+  assert(game.drops.some(drop => drop.item === 3));
+  game.respawn();
+  assert.equal(game.zone, 'prison');
+  game.release();
+  game.enter('plaza');
+  assert(game.drops.some(drop => drop.item === 3));
+});
+
+test('loot tables keep coins and potions separate and a dry streak awards equipment', () => {
+  const dry = { field: 0, tomb: 0 };
+  const boar = { gold: 16, loot: 'boar' };
+  for (let i = 0; i < 4; i++) {
+    const [drop] = enemyLoot(boar, dry, () => .9);
+    assert.equal(drop.item, undefined);
+  }
+  const haul = enemyLoot(boar, dry, () => .9);
+  assert.equal(haul[0].item, 3);
+  assert(haul[1].gold >= 16);
+  assert.equal(dry.field, 0);
+  const elite = enemyLoot({ gold: 52, loot: 'elite' }, dry, () => .15);
+  assert.deepEqual(elite.map(drop => Object.keys(drop)[0]), ['item', 'gold', 'supply']);
+});
+
+test('potions restore in pulses and the same potion cannot be stacked during its cooldown', () => {
+  const game = new Game();
+  game.enter('field');
+  game.takeDamage(100, { name: '野猫', x: 500, y: 480 });
+  assert(game.use('potion'));
+  assert.equal(game.player.hp, 120);
+  assert.equal(game.use('potion'), false);
+  advance(game, .25);
+  assert.equal(game.player.hp, 138);
+  advance(game, 1.7);
+  assert.equal(game.player.hp, 192);
+  assert.equal(game.player.potion, 4);
+});
+
+test('taking a hit records its direction, adds a spark, and trails the current health', () => {
+  const game = new Game();
+  game.takeDamage(34, { name: '野猪', x: game.player.x - 10, y: game.player.y }, 'cleave');
+  assert.equal(game.player.hp, game.maxHp - 34);
+  assert.equal(game.player.hpEcho, game.maxHp);
+  assert.equal(game.player.recoil.dx, 1);
+  assert(game.effects.some(effect => effect.kind === 'impact' && effect.heavy));
+  advance(game, .6);
+  assert.equal(game.player.hpEcho, game.player.hp);
 });
