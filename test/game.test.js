@@ -153,5 +153,5 @@ test('animation uses opposite stride phases, facing changes, recoil and a persis
   const final = motionPose(actor, 3);
   assert(final.lean > 1);
   assert.deepEqual(final, motionPose(actor, 7));
-  assert(motionPose(actor, 3, true).y > .3);
+  assert(motionPose(actor, 3, true).flatten > .3);
 });

@@ -149,7 +149,36 @@ const skeletons = {
   }]},
 };
 
-async function cut(input, shape) {
+function clearPaper(pixels, width, height, tolerance) {
+  const edge = [];
+  const size = width * height;
+  const visited = new Uint8Array(size);
+  const outside = index => pixels[index * 4 + 3] < 80;
+  const neighbors = index => {
+    const x = index % width;
+    return [x > 0 ? index - 1 : -1, x < width - 1 ? index + 1 : -1,
+      index >= width ? index - width : -1, index + width < size ? index + width : -1];
+  };
+  function add(index, depth) {
+    if (index < 0 || visited[index] || depth > 12) return;
+    const offset = index * 4;
+    const r = pixels[offset], g = pixels[offset + 1], b = pixels[offset + 2];
+    const light = Math.min(r, g, b);
+    if (outside(index) || light < 132 || Math.max(r, g, b) - light > tolerance) return;
+    visited[index] = 1;
+    edge.push({ index, depth });
+  }
+  for (let index = 0; index < size; index++) {
+    if (outside(index)) continue;
+    if (neighbors(index).some(neighbor => neighbor < 0 || outside(neighbor))) add(index, 0);
+  }
+  for (const { index, depth } of edge) {
+    pixels[index * 4 + 3] = 0;
+    for (const neighbor of neighbors(index)) add(neighbor, depth + 1);
+  }
+}
+
+async function cut(input, shape, tolerance = 0) {
   const match = shape.match(/-?\d+(?:\.\d+)?/g).map(Number);
   const xs = match.filter((_, i) => i % 2 === 0), ys = match.filter((_, i) => i % 2 === 1);
   const left = Math.max(0, Math.floor(Math.min(...xs) - 2));
@@ -158,8 +187,10 @@ async function cut(input, shape) {
   const height = Math.min(500 - top, Math.ceil(Math.max(...ys) - top + 3));
   const mask = Buffer.from(`<svg width="${width}" height="${height}" viewBox="${left} ${top} ${width} ${height}"><path d="${shape}" fill="white"/></svg>`);
   const masked = await sharp(input).extract({ left, top, width, height }).ensureAlpha()
-    .composite([{ input: mask, blend: 'dest-in' }]).png().toBuffer();
-  const image = await sharp(masked).resize({ width: Math.ceil(width / 2), height: Math.ceil(height / 2), fit: 'fill' }).png().toBuffer();
+    .composite([{ input: mask, blend: 'dest-in' }]).raw().toBuffer();
+  // Rough lasso edges can retain a few light background pixels from the concept sheet.
+  if (tolerance) clearPaper(masked, width, height, tolerance);
+  const image = await sharp(masked, { raw: { width, height, channels: 4 } }).resize({ width: Math.ceil(width / 2), height: Math.ceil(height / 2), fit: 'fill' }).png().toBuffer();
   return { image, left, top, width, height };
 }
 
@@ -191,7 +222,7 @@ for (const [name, views] of Object.entries(skeletons)) {
     }
     data[name][view] = { height: anchor[2], parts };
     for (const [part, [px, py, ...details]] of Object.entries(definition)) {
-      const { image, left, top, width, height } = await cut(input, details.at(-1));
+      const { image, left, top, width, height } = await cut(input, details.at(-1), name === 'boss' ? 22 : name === 'skeleton' ? 12 : 16);
       const entry = [...add(image, Math.ceil(width / 2), Math.ceil(height / 2)), left - px, top - py, width, height,
         px - anchor[0], py - anchor[1]];
       if (details.length === 3) entry.push(details[0] - px, details[1] - py);

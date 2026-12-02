@@ -38,8 +38,8 @@ const fall = [
 ];
 const beastFall = [
   [0, {}], [.23, { y: .08, lean: -.14, rFore: -.66, rHind: .4, head: .30 }],
-  [.66, { x: .13, y: .35, lean: .29, lFore: -.8, rFore: -.95, lHind: .54, rHind: .7, head: -.32 }],
-  [1, { x: .15, y: .48, lean: -.07, lFore: -1.25, rFore: -.95, lHind: .94, rHind: .86, head: -.14, tail: -.54 }],
+  [.66, { x: .13, y: .17, flatten: .19, lean: .42, lFore: -.8, rFore: -.95, lHind: .54, rHind: .7, head: -.32 }],
+  [1, { x: .15, y: .064, flatten: .39, lean: .22, lFore: -1.25, rFore: -.95, lHind: .94, rHind: .86, head: -.25, tail: -.54 }],
 ];
 const hit = [
   [0, {}], [.28, { x: .13, y: .052, lean: .26, head: .29, rArm: -.48, lArm: .52,
@@ -152,6 +152,7 @@ export function drawRig(ctx, image, name, actor, time, height) {
   ctx.scale(height / unit * oblique * (mirrored ? -1 : 1), height / unit);
   ctx.translate((pose.x ?? 0) * unit, (pose.y ?? 0) * unit);
   ctx.rotate(pose.lean ?? 0);
+  if (pose.flatten) ctx.scale(1.06, 1 - pose.flatten);
   if (rig.beast) {
     for (const name of ['tail', 'lHind', 'lFore', 'rHind', 'rFore', 'body', 'head']) piece(ctx, image, parts[name], pose[name]);
     return;
