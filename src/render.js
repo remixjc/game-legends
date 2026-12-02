@@ -1,7 +1,8 @@
-import { WIDTH, HEIGHT, zones, gear, artUrl, clamp, distance } from './world.js';
+import { WIDTH, HEIGHT, zones, artUrl, clamp, distance } from './world.js';
 import { CORPSE_TIME, HURT_TIME, drawRig } from './motion.js';
 import { Scenery } from './scenery.js';
 import { lootLabel } from './loot.js';
+import { equipment, qualities } from './equipment.js';
 
 const sprites = ['warrior', 'mage', 'taoist', 'straw', 'cat', 'boar', 'skeleton', 'boss'];
 const font = '"PingFang SC", "Microsoft YaHei", sans-serif';
@@ -19,7 +20,7 @@ export class Battlefield {
     this.load('ground-sand');
     this.load('ground-slate');
     for (const name of sprites) this.load('rig-' + name);
-    for (const name of ['gold', 'potion', 'mana', 'scroll', ...gear.map(item => item.icon)]) this.load(name);
+    for (const name of ['gold', 'potion', 'mana', 'scroll', ...Object.values(equipment).map(item => item.icon)]) this.load(name);
     this.resize();
     new ResizeObserver(() => this.resize()).observe(canvas);
   }
@@ -185,9 +186,10 @@ export class Battlefield {
   }
 
   drop(drop) {
-    const ctx = this.ctx, gearItem = gear[drop.item];
-    const color = gearItem?.color ?? (drop.supply ? '#e2b898' : '#f0cb81');
-    const label = lootLabel(drop);
+    const ctx = this.ctx, gearItem = drop.item && equipment[drop.item.base];
+    const premium = !!drop.item?.affixes.length;
+    const color = premium ? '#ffd58e' : gearItem ? qualities[gearItem.tier].color : drop.supply ? '#e2b898' : '#f0cb81';
+    const label = lootLabel(drop, true);
     const age = this.game.time - drop.born;
     const hop = this.reduce.matches ? 0 : Math.sin(Math.PI * clamp(age / .34, 0, 1)) * 20;
     ctx.save();
@@ -197,7 +199,7 @@ export class Battlefield {
       beam.addColorStop(0, color + '00');
       beam.addColorStop(1, color + 'b8');
       ctx.fillStyle = beam;
-      const height = drop.item === 2 ? 68 : 50;
+      const height = premium || gearItem.tier === 'relic' ? 68 : 50;
       ctx.beginPath(); ctx.moveTo(-6, 0); ctx.lineTo(6, 0);
       ctx.lineTo(3, -height); ctx.lineTo(-3, -height); ctx.closePath(); ctx.fill();
     }

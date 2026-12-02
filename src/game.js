@@ -1,7 +1,8 @@
-import { classes, zones, contracts, gear, attackPower, medicine, supplyNames, spawnEnemies, distance, clamp } from './world.js';
+import { classes, zones, contracts, medicine, supplyNames, spawnEnemies, distance, clamp } from './world.js';
 import { lineOfTravel, planWalk, standable, stepOnMap, zoneRoute } from './navigation.js';
 import { startMotion, stepGait, turnFacing } from './motion.js';
 import { enemyLoot, lootLabel } from './loot.js';
+import { attackRoll, equipment, qualities, restoreEquipment, sellPrice, slots, totalStats, wearing } from './equipment.js';
 
 const experience = level => 65 + (level - 1) * 48;
 const whole = (value, fallback, min = 0, max = 999999) =>
@@ -29,14 +30,12 @@ export class Game {
       kind, level: whole(saved.level, 1, 1, 99), xp: whole(saved.xp, 0),
       gold: whole(saved.gold, 30), heat: whole(saved.heat, 0, 0, 180),
       potion: whole(saved.potion, 5, 0, 99), mana: whole(saved.mana, 3, 0, 99),
-      scroll: whole(saved.scroll, 2, 0, 99), bag: Array.from(new Set(
-        Array.isArray(saved.bag) ? saved.bag.filter(item => Number.isInteger(item) && gear[item]) : [])),
-      equipped: Number.isInteger(saved.equipped) && gear[saved.equipped] ? saved.equipped : null,
+      scroll: whole(saved.scroll, 2, 0, 99), ...restoreEquipment(saved),
       counts: Object.fromEntries(contracts.map(({ id }) => [id, whole(saved.counts?.[id], 0)])),
       claimed: Object.fromEntries(contracts.map(({ id }) => [id, saved.claimed?.[id] === true])),
       face: 1, facing: 0, stride: 0, lastHit: -15, shieldUntil: 0, moving: false, dead: false,
     };
-    if (!this.player.bag.includes(this.player.equipped)) this.player.equipped = null;
+    this.updateLoadout();
     this.log('营地药铺可购买补给。', 'muted');
     this.log('你来到红名村校场。', 'system');
     if (saved.jailed === true) this.startPrison();
@@ -45,11 +44,24 @@ export class Game {
 
   get zoneData() { return zones[this.zone]; }
   get role() { return classes[this.player.kind]; }
-  get maxHp() { return this.role.hp + (this.player.level - 1) * 17; }
-  get maxMp() { return this.role.mp + (this.player.level - 1) * 10; }
+  get maxHp() { return this.role.hp + (this.player.level - 1) * 17 + this.bonuses.health; }
+  get maxMp() { return this.role.mp + (this.player.level - 1) * 10 + this.bonuses.mana; }
   get nextLevel() { return experience(this.player.level); }
   get status() { return this.player.heat >= 60 ? '红名' : this.player.heat >= 25 ? '黄名' : '白名'; }
   get locked() { return this.player.dead || this.zone === 'prison' || this.time - this.player.lastHit < 4 || this.pvpUntil > this.time; }
+
+  get canChangeGear() { return !this.locked && !this.pendingCast; }
+
+  updateLoadout() {
+    const p = this.player;
+    this.loadout = wearing(p.bag, p.equipped);
+    this.bonuses = totalStats(this.loadout);
+    if (p.hp !== undefined) {
+      p.hp = Math.min(p.hp, this.maxHp);
+      p.mp = Math.min(p.mp, this.maxMp);
+      p.hpEcho = Math.min(p.hpEcho ?? p.hp, this.maxHp);
+    }
+  }
 
   snapshot() {
     const { kind, level, xp, gold, heat, potion, mana, scroll, bag, equipped, counts, claimed } = this.player;
@@ -277,18 +289,17 @@ export class Game {
       if (target === this.friend) {
         this.engage(target, true);
         this.friendStrike?.(index, from);
-      }
-      else {
-        const damage = attackPower(skill, p.level, p.equipped, target.pk);
+      } else {
+        const { amount, critical } = attackRoll(skill, p.level, this.bonuses, target.pk, this.random);
         if (skill.kind === 'poison') {
           target.poisonUntil = this.time + 4.2;
           target.nextPoison = this.time + .8;
         }
-        this.hitEnemy(target, damage, { kind: skill.kind, source: from });
+        this.hitEnemy(target, amount, { kind: skill.kind, source: from, critical });
         if (skill.kind === 'area') {
           for (const enemy of this.enemies) {
             if (enemy !== target && enemy.alive && distance(target, enemy) < 112 && lineOfTravel(zone, target, enemy)) {
-              this.hitEnemy(enemy, Math.round(damage * .62), { kind: skill.kind, source: target });
+              this.hitEnemy(enemy, Math.round(amount * .62), { kind: skill.kind, source: target, critical });
             }
           }
         }
@@ -319,14 +330,14 @@ export class Game {
       .filter(other => other?.alive && other !== opponent && other.pk).map(other => other.duelUntil ?? 0));
   }
 
-  wound(actor, amount, source, kind, guarded = false) {
-    const heavy = kind === 'cleave' || kind === 'slam' || kind === 'dash';
+  wound(actor, amount, source, kind, guarded = false, critical = false) {
+    const heavy = critical || kind === 'cleave' || kind === 'slam' || kind === 'dash';
     const quiet = kind === 'poison-tick';
     const origin = Number.isFinite(source?.x) && Number.isFinite(source?.y) ? source : { x: actor.x - 1, y: actor.y };
     const range = distance(actor, origin) || 1;
     const height = actor === this.player ? 83 : (actor.size ?? 90) * .74;
     this.effect('text', actor, guarded ? '#b6defe' : heavy ? '#ffc678' : actor === this.player ? '#ff8979' : '#ffe7c0',
-      height, null, (guarded ? '格挡 ' : '') + '−' + amount, heavy);
+      height, null, (critical ? '暴击 ' : guarded ? '格挡 ' : '') + '−' + amount, heavy);
     if (quiet) return;
     actor.hpEcho = Math.max(actor.hp + amount, actor.hpEcho ?? 0);
     actor.lastHit = this.time;
@@ -338,13 +349,13 @@ export class Game {
     this.onSound?.(guarded ? 'block' : heavy ? 'heavy-hit' : 'hit');
   }
 
-  hitEnemy(enemy, damage, { kind = 'strike', source = this.player } = {}) {
+  hitEnemy(enemy, damage, { kind = 'strike', source = this.player, critical = false } = {}) {
     if (!enemy.alive) return;
     if (enemy.pk) this.engage(enemy, true);
     enemy.hostile = true;
     const amount = Math.min(enemy.hp, damage);
     enemy.hp -= amount;
-    this.wound(enemy, amount, source, kind);
+    this.wound(enemy, amount, source, kind, false, critical);
     if (enemy.hp > 0) return;
     enemy.alive = false;
     enemy.moving = false;
@@ -390,15 +401,16 @@ export class Game {
     if (this.status !== before) this.log('你的名号变为' + this.status + '。', 'danger');
   }
 
-  takeDamage(amount, source, kind = 'strike') {
+  takeDamage(amount, source, kind = 'strike', critical = false) {
     const p = this.player;
     if (p.dead || this.zone === 'village') return;
     if ((source.pk || source.remote) && kind !== 'poison-tick') this.engage(source, false);
     const guarded = p.shieldUntil > this.time;
     if (guarded) amount = Math.ceil(amount * .42);
+    if (kind !== 'poison-tick') amount -= Math.min(this.bonuses.defense, Math.floor(amount * .60));
     amount = Math.min(Math.ceil(p.hp), amount);
     p.hp = Math.max(0, p.hp - amount);
-    this.wound(p, amount, source, kind, guarded);
+    this.wound(p, amount, source, kind, guarded, critical);
     if (p.hp > 0) return;
     p.dead = true;
     p.deathAt = this.time;
@@ -407,27 +419,30 @@ export class Game {
     this.stopMoving();
     p.moving = false;
     this.deathPrison = p.heat >= 60;
-    let lostLoot;
-    if (this.deathPrison) {
-      const item = p.equipped ?? p.bag.at(-1);
-      if (item != null) {
-        p.bag = p.bag.filter(held => held !== item);
-        if (item === p.equipped) p.equipped = null;
-        lostLoot = { item };
-        this.log('红名阵亡 · 掉落' + gear[item].name + '。', 'danger');
-      } else {
-        const lost = Math.min(20, p.gold);
-        p.gold -= lost;
-        if (lost) {
-          lostLoot = { gold: lost };
-          this.log('红名阵亡 · 掉落 ' + lost + ' 金币。', 'danger');
-        }
-      }
-    }
+    const lostLoot = this.deathPrison ? this.dropEquipped() : null;
+    if (this.deathPrison) this.onInventoryChange?.();
     this.log('你被' + source.name + '击倒。', 'danger');
     if (source === this.friend) this.friendFall?.(lostLoot);
     else if (lostLoot) this.scatter(p, [lostLoot], 75);
     this.onSound?.('down');
+  }
+
+  dropEquipped() {
+    const p = this.player;
+    const item = this.loadout[Math.floor(this.random() * this.loadout.length)];
+    if (item) {
+      const type = equipment[item.base];
+      p.equipped[type.slot] = null;
+      p.bag = p.bag.filter(held => held.id !== item.id);
+      this.updateLoadout();
+      this.log('红名阵亡 · 掉落' + lootLabel({ item }, true) + '（' + slots[type.slot] + '）', 'danger');
+      return { item };
+    }
+    const lost = Math.min(20, p.gold);
+    if (!lost) return null;
+    p.gold -= lost;
+    this.log('红名阵亡 · 掉落 ' + lost + ' 金币。', 'danger');
+    return { gold: lost };
   }
 
   respawn() {
@@ -499,9 +514,27 @@ export class Game {
     return true;
   }
 
-  equip(item) {
-    if (!this.player.bag.includes(item)) return false;
-    this.player.equipped = this.player.equipped === item ? null : item;
+  equip(id) {
+    if (!this.canChangeGear) return false;
+    const p = this.player;
+    const item = p.bag.find(item => item.id === id);
+    if (!item) return false;
+    const slot = equipment[item.base].slot;
+    p.equipped[slot] = p.equipped[slot] === id ? null : id;
+    this.updateLoadout();
+    this.onInventoryChange?.();
+    return true;
+  }
+
+  sell(id) {
+    if (this.zone !== 'village' || this.player.dead) return false;
+    const p = this.player;
+    const item = p.bag.find(item => item.id === id);
+    if (!item || p.equipped[equipment[item.base].slot] === id) return false;
+    p.bag = p.bag.filter(other => other.id !== id);
+    p.gold += sellPrice(item);
+    this.onInventoryChange?.();
+    this.onSound?.('item');
     return true;
   }
 
@@ -516,7 +549,7 @@ export class Game {
       const spot = [landing, fallback].find(candidate => standable(zones[this.zone], candidate)) ?? point;
       this.drops.push({ x: spot.x, y: spot.y, ...entry, born: this.time, until: this.time + lifetime });
     }
-    if (entries.some(entry => entry.item != null && gear[entry.item].bonus > 4)) this.onSound?.('loot');
+    if (entries.some(entry => entry.item && (entry.item.affixes.length || equipment[entry.item.base].tier !== 'fine'))) this.onSound?.('loot');
   }
 
   collect(drop) {
@@ -528,17 +561,14 @@ export class Game {
     }
     this.drops = this.drops.filter(other => other !== drop);
     this.dropTarget = null;
-    if (drop.item != null) {
-      const item = gear[drop.item];
-      if (!this.player.bag.includes(drop.item)) {
-        this.player.bag.push(drop.item);
-        this.log('拾取' + item.name + ' · 可在行囊穿戴', 'system');
-      } else {
-        const sale = item.bonus * 3;
-        this.player.gold += sale;
-        this.log('拾取重复装备 · +' + sale + ' 金币', 'system');
-      }
-      this.effect('text', drop, item.color, 23, null, item.name);
+    if (drop.item) {
+      const item = drop.item;
+      if (this.player.bag.some(held => held.id === item.id)) return;
+      this.player.bag.push(item);
+      const label = lootLabel(drop, true);
+      this.log('拾取' + label + ' · 可在行囊穿戴', 'system');
+      this.effect('text', drop, item.affixes.length ? '#ffd58e' : qualities[equipment[item.base].tier].color, 23, null, label);
+      this.onInventoryChange?.();
     } else if (drop.supply) {
       const p = this.player;
       if (p[drop.supply] < 99) p[drop.supply]++;

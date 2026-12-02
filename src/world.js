@@ -44,17 +44,17 @@ export const zones = {
     exits: [['village', 204, 569, '回营地'], ['field', 1098, 312, '去荒野']], map: [56, 64],
   },
   field: {
-    name: '村外荒野', mark: '野', label: '刷怪区', tone: 'hunt', subtitle: '击杀小怪刷金币和补给，野猪更容易掉装备。',
+    name: '村外荒野', mark: '野', label: '刷怪区', tone: 'hunt', subtitle: '稻草妖掉武器，野猫掉首饰，野猪掉防具。',
     ...maps.field, spawn: [470, 531],
     exits: [['plaza', 229, 583, '返校场'], ['tomb', 1218, 339, '入古墓']], map: [72, 43],
   },
   tomb: {
-    name: '骷髅古墓', mark: '墓', label: '刷怪区', tone: 'hunt', subtitle: '骨卫和骷髅一同巡游。古墓装备掉率更高，精英必掉装备。',
+    name: '骷髅古墓', mark: '墓', label: '刷怪区', tone: 'hunt', subtitle: '古墓骷髅偶尔掉稀有装备，精英骸骨卫长必掉一件。',
     ...maps.tomb, spawn: [436, 511],
     exits: [['field', 329, 476, '回荒野'], ['den', 1140, 377, '入禁地']], map: [50, 25],
   },
   den: {
-    name: '红魔禁地', mark: '魔', label: '首领区', tone: 'danger', subtitle: '躲开地上的红圈，击败红魔猪卫夺取首领战利品。',
+    name: '红魔禁地', mark: '魔', label: '首领区', tone: 'danger', subtitle: '躲开地上的红圈，击败红魔猪卫必掉一件红魔装备。',
     ...maps.den, spawn: [500, 536],
     exits: [['tomb', 308, 518, '回古墓']], map: [22, 28],
   },
@@ -90,20 +90,6 @@ export const contracts = [
   { id: 'pk', name: '校场立威', text: '在 PK 中击败对手', goal: 1, gold: 55 },
   { id: 'boss', name: '红魔悬赏', text: '击败红魔猪卫', goal: 1, gold: 150 },
 ];
-
-export const gear = [
-  { name: '旧铁护手', bonus: 4, color: '#b4d398', icon: 'iron', quality: '精良' },
-  { name: '玄骨护腕', bonus: 8, color: '#9bc9ff', icon: 'bone', quality: '稀有' },
-  { name: '赤焰战戒', bonus: 15, color: '#ffc56c', icon: 'ring', quality: '珍品' },
-  { name: '赤铜护符', bonus: 6, color: '#add28f', icon: 'charm', quality: '精良' },
-  { name: '镇墓骨戒', bonus: 11, color: '#a6c8ff', icon: 'relic', quality: '稀有' },
-];
-
-export function attackPower(skill, level, equipped, duel = false) {
-  const levelBonus = Math.max(0, level - 1) * 2;
-  const equipmentBonus = gear[equipped]?.bonus ?? 0;
-  return skill.damage + (duel ? Math.min(12, levelBonus) : levelBonus) + equipmentBonus;
-}
 
 export const supplyNames = { potion: '金创药', mana: '魔法药', scroll: '回城卷' };
 export const medicine = {

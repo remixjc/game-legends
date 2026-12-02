@@ -300,3 +300,66 @@ dialog::backdrop { background: #0a0706ac; }
   .map-switch button { min-height: 31px; padding: 4px 9px; }
   .local-map { max-height: 195px; }
 }
+
+.location-details { display: flex; align-items: baseline; justify-content: flex-end; flex-wrap: wrap; gap: 4px 13px; }
+.location-details button { border: 0; background: transparent; padding: 4px 0; color: #e2ba84; font-size: 12px; white-space: nowrap; }
+.location-details button:hover { color: #fff2d9; }
+#dialog[data-view=bag], #dialog[data-view=loot] { width: min(590px, 100% - 30px); }
+.gear-summary { display: flex; justify-content: space-between; align-items: center; gap: 7px; }
+.gear-summary p span { color: #a1825b; margin-inline: 3px; }
+.gear-summary button { white-space: nowrap; font-size: 12px; }
+.worn-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.worn-card { min-width: 0; min-height: 68px; border: 1px solid #58402c; background: #211810; padding: 8px; border-radius: 5px; }
+.worn-card > span, .worn-card small { display: block; font-size: 10px; color: #bb9d77; }
+.worn-card strong { display: block; font: 750 15px/1.25 var(--serif); color: #e0c198; margin-block: 3px; overflow-wrap: anywhere; }
+.worn-card img { float: right; margin: 2px 0 0 4px; width: 35px; aspect-ratio: 1; border-radius: 3px; border: 1px solid #735332; }
+.gear-totals { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); margin: 0; color: #e1c09a; border: 1px solid #503724; border-radius: 4px; background: #1c150e; text-align: center; }
+.gear-totals > div { padding: 6px 2px; }
+.gear-totals > div + div { border-left: 1px solid #3b2c20; }
+.gear-totals dt { color: #b0987e; font-size: 10px; }
+.gear-totals dd { margin: 2px 0 0; font-weight: 650; font-size: 12px; }
+.bag-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.bag-tabs button { min-height: 35px; background: #211910; color: #c9ab89; font-size: 12px; }
+.bag-tabs button[aria-pressed=true] { color: #fbe0ad; border-color: #a3743e; background: #563723; }
+#dialog-body .gear-lock, #dialog-body .gear-risk, #dialog-body .inventory-empty { color: #e2b68d; border-radius: 4px; border: 1px solid #684632; background: #2e2018; padding: 8px 10px; }
+#dialog-body .gear-risk { color: #f1a28e; background: #371c16; border-color: #784132; }
+.inventory-list, .loot-tier ul, .gear-values { margin: 0; padding: 0; list-style: none; }
+.inventory-list, .loot-tier ul { display: grid; gap: 6px; }
+.gear-row { display: grid; grid-template-columns: 42px minmax(0,1fr) auto; gap: 9px; align-items: start; padding: 9px; border: 1px solid #503724; background: #1d160f; border-radius: 4px; }
+.gear-row.is-worn { border-color: #8d663e; }
+.gear-row > img, .loot-tier li img { width: 42px; aspect-ratio: 1; object-fit: contain; border-radius: 3px; border: 1px solid #715333; background: #20170e; }
+.gear-row h3, .loot-tier h3 { margin: 0; font: 800 16px/1.27 var(--serif); }
+.gear-quality { color: #c5ab87; font-size: 10px; }
+.gear-values { display: flex; flex-wrap: wrap; gap: 3px 8px; color: #dfc5a5; padding-block: 3px; font-size: 11px; }
+.affix-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
+.affix-line .gear-values, .premium-label, .worn-card .premium-label { color: #ffd58e; }
+.premium-label { font-size: 10px; font-weight: 700; }
+.gear-actions { display: grid; gap: 4px; }
+.gear-actions button { min-height: 32px; font-size: 11px; white-space: nowrap; }
+.gear-actions .sell-gear { color: #d4b68f; background: #251a12; padding: 3px 7px; }
+.gear-difference { display: flex; flex-wrap: wrap; gap: 2px 7px; color: #ac9681; font-size: 10px; padding-top: 3px; }
+.gear-gain { color: #b7d694; }
+.gear-loss { color: #e9a38b; }
+.inventory-supplies { display: flex; flex-wrap: wrap; gap: 7px 12px; color: #d5b58a; font-size: 11px; }
+.inventory-supplies span { display: flex; align-items: center; gap: 4px; }
+.inventory-supplies img { width: 19px; aspect-ratio: 1; border-radius: 3px; }
+.inventory-back { justify-self: start; font-size: 12px; }
+.loot-tier { border-top: 1px solid #523a28; padding-top: 9px; }
+.loot-tier ul { margin-top: 6px; }
+.loot-tier li { display: grid; grid-template-columns: 40px 1fr; align-items: center; gap: 9px; border: 1px solid #4b3626; border-radius: 4px; background: #1d160f; padding: 6px; }
+.loot-tier li strong { color: #e5c79e; font-size: 13px; }
+.loot-tier li small { color: #b29372; margin-left: 8px; font-size: 10px; }
+.loot-names { display: flex; flex-wrap: wrap; gap: 3px 9px; font-size: 11px; margin-top: 3px; }
+@media (max-width: 950px) {
+  .location-details { justify-content: flex-start; }
+}
+@media (max-width: 520px) {
+  .worn-grid { grid-template-columns: 1fr; gap: 5px; }
+  .worn-card { min-height: 40px; padding: 5px 7px; display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; align-items: center; column-gap: 6px; }
+  .worn-card img { grid-column: 1; grid-row: 1; width: 29px; margin: 0; }
+  .worn-card > span { grid-column: 2; grid-row: 1; }
+  .worn-card strong { grid-column: 2; grid-row: 1; margin: 0 0 0 34px; }
+  .worn-card small { grid-column: 3; grid-row: 1; }
+  .gear-actions button { min-height: 36px; }
+  .location-details button { min-height: 29px; }
+}

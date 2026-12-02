@@ -2,7 +2,9 @@ import { Game } from './game.js';
 import { Battlefield } from './render.js';
 import { FALL_TIME } from './motion.js';
 import { renderSurvey } from './scenery.js';
-import { artUrl, classes, contracts, gear, medicine, zones, clamp } from './world.js';
+import { inventoryHtml, lootHtml } from './inventory.js';
+import { equipment, slots } from './equipment.js';
+import { artUrl, classes, contracts, medicine, zones, clamp } from './world.js';
 
 const storageKey = 'redname-village-v1';
 function load() {
@@ -23,10 +25,11 @@ const supplies = [
 ];
 const skillKeys = ['空格', '1', '2'];
 const labels = { village: '营地', plaza: '校场', field: '荒野', tomb: '古墓', den: '禁地' };
-const titles = { guide: '玩法', roles: '三门职业', bag: '随身行囊', shop: '营地药铺', online: '好友 PK' };
+const titles = { guide: '玩法', roles: '三门职业', bag: '随身行囊', loot: '掉落图鉴', shop: '营地药铺', online: '好友 PK' };
 const routeButtons = new Map();
 const inviteParam = new URLSearchParams(location.search).get('pk');
 let activeDialog = null;
+let gearTab = 'weapon';
 let online = { phase: 'idle', message: '', code: '', join: inviteParam ?? '' };
 let session;
 let soundOn = false;
@@ -50,6 +53,7 @@ function save() {
   catch { /* Continue playing when storage is unavailable. */ }
 }
 window.addEventListener('pagehide', save);
+game.onInventoryChange = save;
 
 const routes = get('routes'), map = routes.querySelector('canvas'), mapCtx = map.getContext('2d');
 mapCtx.lineWidth = 2;
@@ -94,6 +98,8 @@ function buttonItem(icon, name, key, data, extra = '') {
 
 function refresh() {
   const p = game.player, role = game.role, target = game.target, zone = zones[game.zone];
+  if (p.dead && dialog.open) dialog.close();
+  if (activeDialog === 'bag') updateInventoryLock();
   if (mapView === 'local') renderSurvey(get('survey'), game);
   if (game.zone !== lastZone) {
     lastZone = game.zone;
@@ -205,7 +211,7 @@ function renderDialog() {
     dialogBody.innerHTML = '<ol class="guide"><li><b>走路与跑步</b>　单击地面行走，按住左键可持续寻路，右键跑步。WASD 和方向键也可移动，按住 Shift 加速。触屏轻触地面即可行走。</li>' +
       '<li><b>追击与站桩</b>　点击敌人会追击并普攻。Shift + 左键可原地攻击，1、2 或 F1、F2 释放技能，空格普攻。聚焦战场后按 Tab 换目标，Esc 停止并退出战场焦点。</li>' +
       '<li><b>过图与补给</b>　点路牌或在行路图选目标，角色会走到出口；点药铺走近交易。E 拾取，3、4 喝药，R 脱战后回营地。金币、补给和装备分开掉落，E 优先拾取近处装备。红蓝药分段恢复，喝药后有冷却。</li>' +
-      '<li><b>红名</b>　先打白名会加罪恶；反击或讨伐黄名、红名免罪。罪恶达到 60 会变红名。交战后需脱战才能出校场。红名阵亡时装备或金币会落地，服刑结束后洗白。</li>' +
+      '<li><b>红名</b>　先打白名会加罪恶；反击或讨伐黄名、红名免罪。罪恶达到 60 会变红名。交战后需脱战才能出校场。红名阵亡时随机爆出一件穿戴装备，保留极品词条。未穿戴装备时掉金币。服刑结束后洗白。</li>' +
       '<li><b>好友 PK</b>　邀请好友进入同一校场。单人模式的校场对手由电脑控制。</li></ol>';
   } else if (activeDialog === 'roles') {
     dialogBody.innerHTML = '<p>三门职业共享等级、金币和行囊。切换职业需要脱离战斗。</p>' +
@@ -213,11 +219,10 @@ function renderDialog() {
       '<button class="secondary" data-role="' + id + '"' + (p.kind === id ? ' disabled' : '') + '>' +
       (p.kind === id ? '当前职业' : '选择' + role.name) + '</button>')).join('');
   } else if (activeDialog === 'bag') {
-    dialogBody.innerHTML = '<p>' + p.gold + ' 金币 · ' + p.level + ' 级 · 经验 ' + p.xp + ' / ' + game.nextLevel +
-      '</p>' + dialogRow('slash', game.role.weapon, '职业武器') +
-      supplies.map(({ id, name }) => dialogRow(id, name, '持有 ' + p[id])).join('') +
-      p.bag.map(id => dialogRow(gear[id].icon, gear[id].name, '<span style="color:' + gear[id].color + '">' + gear[id].quality + '</span> · 攻击 +' + gear[id].bonus,
-        '<button class="secondary" data-equip="' + id + '">' + (p.equipped === id ? '卸下' : '穿戴') + '</button>')).join('');
+    dialogBody.innerHTML = inventoryHtml(game, gearTab, supplies);
+    updateInventoryLock();
+  } else if (activeDialog === 'loot') {
+    dialogBody.innerHTML = lootHtml();
   } else if (activeDialog === 'shop') {
     dialogBody.innerHTML = '<p>持有 ' + p.gold + ' 金币。在营地休息会恢复生命和法力。</p>' +
       supplies.map(({ id, name, price, description }) => dialogRow(id, name, description + ' · 持有 ' + p[id],
@@ -225,14 +230,39 @@ function renderDialog() {
   } else renderOnline();
 }
 
+function updateInventoryLock() {
+  const lock = dialogBody.querySelector('.gear-lock');
+  const allowed = game.canChangeGear;
+  if (!lock) return;
+  if (lock.hidden === allowed) return;
+  lock.hidden = allowed;
+  for (const button of dialogBody.querySelectorAll('[data-equip]')) button.disabled = !allowed;
+}
+
+function rerenderBag(focus) {
+  const scroll = dialog.scrollTop;
+  renderDialog();
+  (dialogBody.querySelector(focus) ?? dialogBody.querySelector('[aria-pressed="true"]'))?.focus({ preventScroll: true });
+  dialog.scrollTop = scroll;
+}
+
 function openDialog(name) {
   if (name === 'shop' && game.zone !== 'village') return;
   if (game.player.dead) return;
   pressed.clear();
   heldPointer = null;
+  if (name === 'bag' && !dialog.open) {
+    const latest = game.player.bag.at(-1);
+    if (latest) gearTab = equipment[latest.base].slot;
+  }
   activeDialog = name;
+  dialog.dataset.view = name;
   renderDialog();
   if (!dialog.open) dialog.showModal();
+  else {
+    dialog.scrollTop = 0;
+    get('dialog-close').focus();
+  }
 }
 
 dialog.addEventListener('close', () => { activeDialog = null; pressed.clear(); });
@@ -267,7 +297,19 @@ document.addEventListener('click', event => {
     }
     refresh();
   }
-  if (data.equip != null) { game.equip(Number(data.equip)); renderDialog(); }
+  if (Object.hasOwn(slots, data.gearTab)) {
+    gearTab = data.gearTab;
+    rerenderBag('[data-gear-tab="' + gearTab + '"]');
+  }
+  if (data.equip) {
+    game.equip(data.equip);
+    rerenderBag('[data-equip="' + data.equip + '"]');
+    refresh();
+  }
+  if (data.sell) {
+    game.sell(data.sell);
+    rerenderBag('[data-gear-tab="' + gearTab + '"]');
+  }
   if (data.buy) { game.buy(data.buy); renderDialog(); }
   if (data.online === 'host') connect();
   if (data.online === 'leave') stopOnline('已退出好友 PK。');

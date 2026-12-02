@@ -84,3 +84,19 @@ for (const [name, [role, left, top, width]] of Object.entries(equipmentIcons)) {
   await sharp(source).extract({ left, top, width, height: width }).resize(88, 88)
     .modulate({ brightness: 1.15 }).webp({ quality: 91 }).toFile(output + name + '.webp');
 }
+
+const dropIcons = {
+  'rust-edge': ['weapons/warrior_weapons', 137, 191, 115],
+  'bone-edge': ['weapons/taoist_weapons', 214, 214, 80],
+  'ember-blade': ['weapons/warrior_weapons', 434, 186, 121],
+  'hide-coat': ['armor/taoist_armor_set', 311, 154, 143],
+  'bone-mail': ['armor/mage_armor_set', 225, 92, 155],
+  'ember-plate': ['armor/warrior_armor_set', 277, 84, 163],
+  'amber-band': ['armor/warrior_armor_set', 513, 230, 100],
+  'spirit-beads': ['armor/mage_armor_set', 552, 166, 118],
+};
+for (const [name, [file, left, top, width]] of Object.entries(dropIcons)) {
+  const source = await sharp(input + file + '.png').resize(750, 500).toBuffer();
+  await sharp(source).extract({ left, top, width, height: width }).resize(88, 88)
+    .modulate({ brightness: 1.2 }).webp({ quality: 91 }).toFile(output + name + '.webp');
+}

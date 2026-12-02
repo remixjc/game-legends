@@ -1,9 +1,11 @@
 import { Peer } from 'peerjs';
-import { attackPower, classes, clamp, distance, gear, HEIGHT, WIDTH } from './world.js';
+import { classes, clamp, distance, HEIGHT, WIDTH } from './world.js';
+import { attackRoll, cleanItem, cleanLoadout, sameItem, totalStats } from './equipment.js';
 import { startMotion, stepGait, turnFacing } from './motion.js';
 import { lineOfTravel } from './navigation.js';
 
-const prefix = 'redname-v3-';
+const prefix = 'redname-v4-';
+const label = 'redname-pk-v4';
 const textError = type => ({
   'peer-unavailable': '邀请不存在或房主已退出，请确认口令。',
   'browser-incompatible': '当前浏览器无法建立好友连接。',
@@ -31,10 +33,10 @@ export class Duel {
       if (this.host) {
         clearTimeout(this.timeout);
         this.handlers.invite(this.code);
-      } else this.attach(this.peer.connect(prefix + this.code, { label: 'redname-pk-v3', reliable: true, serialization: 'json' }));
+      } else this.attach(this.peer.connect(prefix + this.code, { label, reliable: true, serialization: 'json' }));
     });
     this.peer.on('connection', connection => {
-      if (!this.host || this.connection || connection.label !== 'redname-pk-v3') {
+      if (!this.host || this.connection || connection.label !== label) {
         connection.on('open', () => connection.close());
         return;
       }
@@ -82,9 +84,9 @@ export class Duel {
 
   sendPresence() {
     const { game } = this;
-    const { x, y, hp, kind, facing, moving, running, dead, heat, level, equipped } = game.player;
+    const { x, y, hp, kind, facing, moving, running, dead, heat, level } = game.player;
     this.send({ type: 'presence', x: Math.round(x), y: Math.round(y), hp: Math.ceil(hp), kind,
-      facing, moving, running, heat, level, equipped, fighting: game.zone === 'plaza' && !dead, fallen: game.zone === 'plaza' && dead, hpMax: game.maxHp });
+      facing, moving, running, heat, level, loadout: game.loadout, fighting: game.zone === 'plaza' && !dead, fallen: game.zone === 'plaza' && dead, hpMax: game.maxHp });
   }
 
   tick(dt) {
@@ -136,11 +138,13 @@ export class Duel {
       enemy.hp = hp;
       if (enemy.hasPresence && hp < previousHp && enemy.alive && game.zone === 'plaza') {
         const strike = game.player.animation?.landed ? game.player.animation.kind : 'strike';
-        game.wound(enemy, previousHp - hp, game.player, strike);
+        game.wound(enemy, previousHp - hp, game.player, strike, false, (enemy.criticalUntil ?? 0) > game.time);
+        enemy.criticalUntil = 0;
       }
       enemy.hasPresence = true;
       enemy.level = Number.isInteger(data.level) ? clamp(data.level, 1, 99) : 1;
-      enemy.equipped = Number.isInteger(data.equipped) && gear[data.equipped] ? data.equipped : null;
+      enemy.loadout = cleanLoadout(data.loadout);
+      enemy.bonuses = totalStats(enemy.loadout);
       enemy.heat = Number.isFinite(data.heat) ? clamp(data.heat, 0, 180) : 0;
       enemy.art = data.kind;
       enemy.name = '好友 · ' + classes[data.kind].name;
@@ -163,7 +167,11 @@ export class Duel {
       if (enemy.animation?.kind === skill.kind) enemy.animation.landed = true;
       if (!['strike', 'cleave'].includes(skill.kind)) game.effect(skill.kind, game.player, classes[enemy.art].color, 82, data);
       if (skill.kind === 'poison') game.player.poison = { source: enemy, next: game.time + .75, ticks: 3 };
-      game.takeDamage(attackPower(skill, enemy.level ?? 1, enemy.equipped, true), enemy, skill.kind);
+      const { amount, critical } = attackRoll(skill, enemy.level ?? 1, enemy.bonuses ?? totalStats([]), true, game.random);
+      if (critical) this.send({ type: 'critical' });
+      game.takeDamage(amount, enemy, skill.kind, critical);
+    } else if (data.type === 'critical') {
+      if (this.pendingWin != null && game.time - this.pendingWin < .8) enemy.criticalUntil = game.time + .35;
     } else if (data.type === 'fall' && this.pendingWin != null && this.pendingWin + 6 > game.time && game.zone === 'plaza') {
       this.pendingWin = null;
       game.winDuel(enemy);
@@ -171,8 +179,13 @@ export class Duel {
       const loot = data.loot;
       const position = [data.x, data.y].every(Number.isFinite) && distance(enemy, data) < 84 ? data : enemy;
       if (enemy.heat >= 60 && loot && typeof loot === 'object') {
-        if (Number.isInteger(loot.item) && gear[loot.item]) game.scatter(position, [{ item: loot.item }], 75);
-        else if (Number.isInteger(loot.gold) && loot.gold > 0 && loot.gold <= 20) game.scatter(position, [{ gold: loot.gold }], 75);
+        const item = cleanItem(loot.item);
+        if (item && enemy.loadout?.some(worn => sameItem(item, worn)) &&
+            !game.player.bag.some(held => held.id === item.id) && !game.drops.some(drop => drop.item?.id === item.id)) {
+          game.scatter(position, [{ item }], 75);
+        } else if (!enemy.loadout?.length && Number.isInteger(loot.gold) && loot.gold > 0 && loot.gold <= 20) {
+          game.scatter(position, [{ gold: loot.gold }], 75);
+        }
       }
       game.log('你在好友 PK 中击败了对手。', 'danger');
     }
