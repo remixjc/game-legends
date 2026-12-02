@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#100d0b">
+  <meta name="description" content="在红名村校场自由 PK，出村猎怪打宝。选择战士、法师或道士，一个人闯荡或邀请好友对战。">
+  <title>传奇红名村</title>
+  <link rel="icon" href="./art/fire.webp" type="image/webp">
+  <link rel="preload" href="./art/plaza.webp" as="image">
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell header-inner">
+      <a class="brand" href="./" aria-label="传奇红名村首页">
+        <span class="brand-stamp" aria-hidden="true"><span>赤</span></span>
+        <span>传奇红名村</span>
+      </a>
+      <nav aria-label="游戏菜单">
+        <button data-open="guide">玩法</button>
+        <button data-open="bag">行囊 <kbd>B</kbd></button>
+        <button data-open="online" class="invite"><i aria-hidden="true"></i> 好友 PK</button>
+      </nav>
+    </div>
+  </header>
+  <main class="shell">
+    <section class="location" aria-labelledby="zone-name">
+      <div>
+        <div class="breadcrumb"><span aria-hidden="true"></span> 红名村 <b>／</b> 当前区域</div>
+        <div class="zone-heading"><h1 id="zone-name">红名村校场</h1><span class="zone-badge" id="zone-badge" data-tone="danger">自由 PK 区</span></div>
+      </div>
+      <p id="zone-note">校场可自由 PK。击败对手会增加罪恶，红名阵亡将掉落装备。</p>
+    </section>
+    <div class="layout">
+      <section class="play" aria-label="战场和快捷操作">
+        <div class="stage" id="stage">
+          <canvas id="battlefield" aria-label="战场。点击地面移动，点击角色交战，可使用方向键和 Tab 选择目标。" tabindex="0"></canvas>
+          <div class="stage-overlay">
+            <section class="status-frame" aria-label="角色状态">
+              <button class="portrait" data-open="roles" aria-label="切换职业"><img id="portrait" src="./art/warrior-head.webp" alt=""></button>
+              <div class="status-body">
+                <div class="player-line"><strong id="player-name">无名刀客</strong><span id="role-level">战士 · 1 级</span></div>
+                <div class="meter health" role="meter" aria-label="生命" aria-valuemin="0" id="hp"><i></i><span>220 / 220</span></div>
+                <div class="meter mana" role="meter" aria-label="法力" aria-valuemin="0" id="mp"><i></i><span>90 / 90</span></div>
+              </div>
+            </section>
+            <div class="stage-right">
+              <div class="name-status" id="name-status" data-tone="white"><i aria-hidden="true"></i> <b>白名</b><span>罪恶 0</span></div>
+              <button class="shop-link" data-open="shop" hidden>打开药铺</button>
+            </div>
+            <div class="target-frame" id="target-frame" hidden><span id="target-kind"></span><strong id="target-name"></strong><div class="meter health" role="meter" aria-label="目标生命" aria-valuemin="0" id="target-hp"><i></i><span></span></div></div>
+            <div class="stage-bottom">
+              <span class="stage-help" id="stage-help"><i aria-hidden="true"></i> 点击地面移动 · 点击目标攻击</span>
+              <span class="stage-help prison-timer" id="prison-timer" hidden></span>
+            </div>
+            <div class="toast" id="toast" role="status" hidden></div>
+          </div>
+          <section class="death" id="death" aria-label="阵亡" hidden>
+            <div><span aria-hidden="true">◆</span><h2>你已阵亡</h2><p id="death-detail"></p><button class="primary" id="respawn">复活</button></div>
+          </section>
+        </div>
+        <section class="actions" aria-label="技能和补给">
+          <div class="action-group">
+            <div class="action-heading"><span>战斗技能</span><button type="button" data-open="roles">换职业 <b aria-hidden="true">›</b></button></div>
+            <div class="hotbar" id="skills"></div>
+          </div>
+          <div class="action-group">
+            <div class="action-heading"><span>随身补给</span><button type="button" data-open="bag">打开行囊 <b aria-hidden="true">›</b></button></div>
+            <div class="hotbar" id="items"></div>
+          </div>
+        </section>
+        <footer class="controls">
+          <div><span><kbd>WASD</kbd> 移动</span><span><kbd>Tab</kbd> 选敌</span><span><kbd>空格</kbd> 普攻</span><span><kbd>E</kbd> 拾取</span></div>
+          <button id="sound" aria-pressed="false"><i aria-hidden="true"></i> 音效关</button>
+        </footer>
+      </section>
+      <aside class="sidebar" aria-label="地图、悬赏和战报">
+        <section class="panel map-panel">
+          <header class="panel-heading"><h2><span aria-hidden="true">◇</span> 行路图</h2><span id="map-current">红名村校场</span></header>
+          <div class="routes" id="routes"><canvas width="520" height="312" aria-hidden="true"></canvas></div>
+          <div class="map-legend"><span><i></i> 安全区</span><span><i></i> 刷怪区</span><span><i></i> 危险区</span></div>
+        </section>
+        <section class="panel bounty-panel">
+          <header class="panel-heading"><h2><span aria-hidden="true">◇</span> 村口悬赏</h2><span id="bounty-count"></span></header>
+          <div id="contracts"></div>
+        </section>
+        <section class="panel journal-panel">
+          <header class="panel-heading"><h2><span aria-hidden="true">◇</span> 战报</h2><span>最新动态</span></header>
+          <ul id="journal" aria-live="polite"></ul>
+        </section>
+      </aside>
+    </div>
+  </main>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <div class="dialog-head"><h2 id="dialog-title"></h2><button id="dialog-close" aria-label="关闭">×</button></div>
+    <div id="dialog-body"></div>
+  </dialog>
+  <noscript><p class="noscript">请启用 JavaScript 以进入游戏。</p></noscript>
+</body>
+</html>
